@@ -1,0 +1,357 @@
+# SMT revocation (sat-revocation/): static Go binaries built by set-env.sh,
+# run inside the already-pulled spire-agent image.
+x-satnode: &satnode
+  image: ghcr.io/spiffe/spire-agent:1.11.2
+  entrypoint: ["/opt/sat/bin/satnode"]
+  # root supervisor: reads the agent's Agent-SVID/key, and starts the
+  # workload role as uid 1001 (matches the selector unix:uid:1001)
+  user: "0"
+
+volumes:
+  agent1-data: {}
+  agent2-data: {}
+  agent3-data: {}
+  agent4-data: {}
+  agent5-data: {}
+  agent6-data: {}
+  agent7-data: {}
+
+networks:
+  # Space-to-ground link: root-server <-> Leader satellite
+  ground_link:
+    driver_opts:
+      com.docker.network.bridge.name: br-ground30
+  # Inter-satellite link: Leader satellite <-> member satellites
+  space_net:
+    driver_opts:
+      com.docker.network.bridge.name: br-space30
+
+services:
+  # Root (ground station)
+  root-server:
+    image: ghcr.io/spiffe/spire-server:1.11.2
+    hostname: root-server
+    volumes:
+      - ./root/server:/opt/spire/conf/server
+      # admin API socket, shared with root-ca-keeper (ground station only)
+      - ./root/server-api:/tmp/spire-server/private
+    command: ["-config", "/opt/spire/conf/server/server.conf"]
+    networks: [ground_link]
+  # Ground station: switches to the next root CA before the active one would
+  # cut short what it signs for the Leader (the intermediate CA's TTL is read
+  # from the downstream entry; -protect covers root-agent's agent_ttl).
+  root-ca-keeper:
+    image: ghcr.io/spiffe/spire-server:1.11.2
+    entrypoint: ["/opt/sat/bin/root-ca-keeper"]
+    # -protect = ROOT_AGENT_TTL of the profile (.env written by set-env.sh)
+    command: ["-socket", "/spire/api/api.sock", "-protect", "${KEEPER_PROTECT:?run scripts/set-env.sh <profile> first}"]
+    user: "0"
+    network_mode: none
+    restart: unless-stopped
+    depends_on: ["root-server"]
+    volumes:
+      - ../../../sat-revocation/bin/root-ca-keeper:/opt/sat/bin/root-ca-keeper:ro
+      - ./root/server-api:/spire/api
+  # Leader satellite: root-agent owns the network namespace, nestedA-server joins it
+  root-agent:
+    # Share the host pid namespace so this agent can attest the nested servers
+    pid: "host"
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    depends_on: ["root-server"]
+    hostname: root-agent
+    # If root-agent exits (e.g. its Agent-SVID expired during a long ground
+    # outage and re-attestation failed), Docker starts it again; it re-attests
+    # (x509pop) as soon as the ground link is back. nestedA-server and
+    # smt-manager share its network namespace and stay on the old one, so
+    # they must be restarted after it: satctl recover-leader.
+    restart: unless-stopped
+    volumes:
+      # Share root-agent socket to be accessed by nested servers
+      - ./sharedRootSocket:/opt/spire/sockets
+      - ./root/agent:/opt/spire/conf/agent
+      - /var/run/:/var/run/
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks:
+      ground_link: {}
+      space_net:
+        # Member agents reach nestedA-server through this namespace
+        aliases: [nestedA-server]
+  # NestedA
+  nestedA-server:
+    # Share the host pid namespace so this server can be attested by the root agent
+    pid: "host"
+    image: ghcr.io/spiffe/spire-server:1.11.2
+    # Same network interfaces as root-agent (same satellite)
+    network_mode: "service:root-agent"
+    labels:
+      # label to attest server against root-agent
+      - org.example.name=nestedA-server
+    depends_on: ["root-server","root-agent"]
+    volumes:
+      # Add root-agent socket
+      - ./sharedRootSocket:/opt/spire/sockets
+      - ./nestedA/server:/opt/spire/conf/server
+      # admin API socket and log file, shared with smt-manager (SPIRE <-> SMT sync)
+      - ./nestedA/server-api:/tmp/spire-server/private
+      - ./nestedA/server-log:/opt/spire/log
+    command: ["-config", "/opt/spire/conf/server/server.conf"]
+  # Member agents get no host /var/run (Docker socket): the workload entries
+  # select by unix:uid only, and root on a member must not reach Docker (it
+  # could exec into the Leader and revoke). Only root-agent (the Leader) needs
+  # it, to attest nestedA-server by its docker label.
+  nestedA-agent1:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent1
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent1:/opt/spire/conf/agent
+      # Workload API socket shared with satnode1 (same satellite)
+      - ./sockets/agent1:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode1
+      - agent1-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent2:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent2
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent2:/opt/spire/conf/agent
+      # Workload API socket shared with satnode2 (same satellite)
+      - ./sockets/agent2:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode2
+      - agent2-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent3:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent3
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent3:/opt/spire/conf/agent
+      # Workload API socket shared with satnode3 (same satellite)
+      - ./sockets/agent3:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode3
+      - agent3-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent4:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent4
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent4:/opt/spire/conf/agent
+      # Workload API socket shared with satnode4 (same satellite)
+      - ./sockets/agent4:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode4
+      - agent4-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent5:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent5
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent5:/opt/spire/conf/agent
+      # Workload API socket shared with satnode5 (same satellite)
+      - ./sockets/agent5:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode5
+      - agent5-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent6:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent6
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent6:/opt/spire/conf/agent
+      # Workload API socket shared with satnode6 (same satellite)
+      - ./sockets/agent6:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode6
+      - agent6-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  nestedA-agent7:
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedA-agent7
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ./nestedA/agent7:/opt/spire/conf/agent
+      # Workload API socket shared with satnode7 (same satellite)
+      - ./sockets/agent7:/opt/spire/sockets
+      # Agent data (Agent-SVID + key), read by satnode7
+      - agent7-data:/opt/spire/data/agent
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]
+  # SMT revocation manager on the Leader satellite (same network namespace as
+  # root-agent / nestedA-server, reachable from members as nestedA-server:9090)
+  smt-manager:
+    # spire-server image: smt-manager drives nestedA-server with its CLI
+    image: ghcr.io/spiffe/spire-server:1.11.2
+    entrypoint: ["/opt/sat/bin/smt-manager"]
+    command: ["-listen", ":9090", "-bundle", "/opt/sat/conf/bundle.pem",
+              "-key", "/opt/sat/conf/leader.key", "-telemetry", "/telemetry",
+              "-spire-socket", "/spire/api/api.sock", "-spire-log", "/spire/log/server.log",
+              "-state", "/state/smt-state.json"]
+    user: "0"
+    network_mode: "service:root-agent"
+    depends_on: ["nestedA-server"]
+    volumes:
+      - ../../../sat-revocation/bin/smt-manager:/opt/sat/bin/smt-manager:ro
+      # leader.key (signing key) + bundle: Leader only
+      - ./smt:/opt/sat/conf:ro
+      # tree + revocation state, kept across smt-manager restarts: Leader only
+      - ./smt-state:/state
+      # status snapshots: each satellite writes only its own directory
+      - ./telemetry/leader:/telemetry
+      # nestedA-server admin socket + log file (SPIRE <-> SMT sync)
+      - ./nestedA/server-api:/spire/api
+      - ./nestedA/server-log:/spire/log
+  # Member satellite services: share their agent's network and PID namespace
+  # (same satellite; the agent attests them by uid through the shared PIDs)
+  satnode1:
+    <<: *satnode
+    command: ["-name", "agent1", "-socket", "unix:///sockets/agent1/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent1:/telemetry
+      - ./sockets:/sockets
+      - agent1-data:/agentdata:ro
+    network_mode: "service:nestedA-agent1"
+    pid: "service:nestedA-agent1"
+    depends_on: ["nestedA-agent1", "smt-manager"]
+  satnode2:
+    <<: *satnode
+    command: ["-name", "agent2", "-socket", "unix:///sockets/agent2/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent2:/telemetry
+      - ./sockets:/sockets
+      - agent2-data:/agentdata:ro
+    network_mode: "service:nestedA-agent2"
+    pid: "service:nestedA-agent2"
+    depends_on: ["nestedA-agent2", "smt-manager"]
+  satnode3:
+    <<: *satnode
+    command: ["-name", "agent3", "-socket", "unix:///sockets/agent3/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent3:/telemetry
+      - ./sockets:/sockets
+      - agent3-data:/agentdata:ro
+    network_mode: "service:nestedA-agent3"
+    pid: "service:nestedA-agent3"
+    depends_on: ["nestedA-agent3", "smt-manager"]
+  satnode4:
+    <<: *satnode
+    command: ["-name", "agent4", "-socket", "unix:///sockets/agent4/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent4:/telemetry
+      - ./sockets:/sockets
+      - agent4-data:/agentdata:ro
+    network_mode: "service:nestedA-agent4"
+    pid: "service:nestedA-agent4"
+    depends_on: ["nestedA-agent4", "smt-manager"]
+  satnode5:
+    <<: *satnode
+    command: ["-name", "agent5", "-socket", "unix:///sockets/agent5/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent5:/telemetry
+      - ./sockets:/sockets
+      - agent5-data:/agentdata:ro
+    network_mode: "service:nestedA-agent5"
+    pid: "service:nestedA-agent5"
+    depends_on: ["nestedA-agent5", "smt-manager"]
+  satnode6:
+    <<: *satnode
+    command: ["-name", "agent6", "-socket", "unix:///sockets/agent6/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent6:/telemetry
+      - ./sockets:/sockets
+      - agent6-data:/agentdata:ro
+    network_mode: "service:nestedA-agent6"
+    pid: "service:nestedA-agent6"
+    depends_on: ["nestedA-agent6", "smt-manager"]
+  satnode7:
+    <<: *satnode
+    command: ["-name", "agent7", "-socket", "unix:///sockets/agent7/workload_api.sock", "-agent-data", "/agentdata",
+              "-manager", "http://nestedA-server:9090", "-leader-pub", "/opt/sat/conf/leader.pub", "-telemetry", "/telemetry",
+              "-peers", "agent1,agent2,agent3,agent4,agent5,agent6,agent7"]
+    volumes:
+      # member satellite: its own program and the Leader's public key only
+      # (no smt-manager, no leader.key, no admin socket)
+      - ../../../sat-revocation/bin/satnode:/opt/sat/bin/satnode:ro
+      - ./smt/leader.pub:/opt/sat/conf/leader.pub:ro
+      # its own status directory only: a member cannot overwrite another's report
+      - ./telemetry/agent7:/telemetry
+      - ./sockets:/sockets
+      - agent7-data:/agentdata:ro
+    network_mode: "service:nestedA-agent7"
+    pid: "service:nestedA-agent7"
+    depends_on: ["nestedA-agent7", "smt-manager"]
+  # NestedB (disabled; start with --profile nestedB)
+  nestedB-server:
+    profiles: ["nestedB"]
+    # Share the host pid namespace so this server can be attested by the root agent
+    pid: "host"
+    image: ghcr.io/spiffe/spire-server:1.11.2
+    hostname: nestedB-server
+    depends_on: ["root-server","root-agent"]
+    labels:
+      # Label to attest server against root-agent
+      - org.example.name=nestedB-server
+    volumes:
+      # Add root-agent socket
+      - ./sharedRootSocket:/opt/spire/sockets
+      - ./nestedB/server:/opt/spire/conf/server
+    command: ["-config", "/opt/spire/conf/server/server.conf"]
+    networks: [ground_link, space_net]
+  nestedB-agent:
+    profiles: ["nestedB"]
+    image: ghcr.io/spiffe/spire-agent:1.11.2
+    hostname: nestedB-agent
+    depends_on: ["nestedB-server"]
+    volumes:
+      - ./nestedB/agent:/opt/spire/conf/agent
+      - /var/run/:/var/run/
+    command: ["-config", "/opt/spire/conf/agent/agent.conf"]
+    networks: [space_net]

@@ -1,0 +1,46 @@
+server {
+	bind_address = "0.0.0.0"
+	bind_port = "8081"
+	socket_path = "/tmp/spire-server/private/api.sock"
+	trust_domain = "example.org"
+	data_dir = "/opt/spire/data/server"
+	log_level = "DEBUG"
+	# smt-manager follows this file to learn about SPIRE changes immediately:
+	# audit entries for every API call (agent ban/evict, entry create/delete/
+	# update) and "Signed X509 SVID" for every issued workload SVID.
+	audit_log_enabled = true
+	log_format = "json"
+	log_file = "/opt/spire/log/server.log"
+	# Template: scripts/set-env.sh <profile> writes server.conf from this file
+	# with the values of profiles/<profile>.env.
+	# Intermediate CA (Leader), NESTED_CA_TTL: real 48 h (report §3.2), x30
+	# 96 min (report §4.2 table 1). The effective lifetime is decided by the
+	# root side (downstream entry -x509SVIDTTL = INTERMEDIATE_TTL in
+	# set-env.sh); set-env.sh checks both are equal. SPIRE requests the next
+	# one from the root at half its lifetime (design: every 24 h).
+	ca_ttl = "${NESTED_CA_TTL}"
+}
+
+plugins {
+	DataStore "sql" {
+		plugin_data {
+			database_type = "sqlite3"
+			connection_string = "/opt/spire/data/server/datastore.sqlite3"
+		}
+	}
+	NodeAttestor "x509pop" {
+		plugin_data {
+			ca_bundle_path = "/opt/spire/conf/server/agent-cacert.pem"
+		}
+	}
+	KeyManager "memory" {
+		plugin_data = {}
+	}
+ 	UpstreamAuthority "spire" {
+ 	    plugin_data = {
+ 	        server_address      = "root-server"
+ 	        server_port         = 8081
+ 	        workload_api_socket = "/opt/spire/sockets/workload_api.sock"
+ 	    }
+ 	}
+}

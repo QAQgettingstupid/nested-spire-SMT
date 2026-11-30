@@ -1,0 +1,39 @@
+server {
+	bind_address = "0.0.0.0"
+	bind_port = "8081"
+	socket_path = "/tmp/spire-server/private/api.sock"
+	trust_domain = "example.org"
+	data_dir = "/opt/spire/data/server"
+	log_level = "DEBUG"
+	# Template: scripts/set-env.sh <profile> writes server.conf from this file
+	# with the values of profiles/<profile>.env (real = design values, report
+	# §3.2; x30 = experiment scale, report §4.2 table 1, every value / 30).
+	# Rotation follows SPIRE's own schedule.
+	# Ground root CA (ROOT_CA_TTL: real 7 days, x30 336 min). SPIRE would keep
+	# signing with it until 1/6 of its lifetime is left, cutting the
+	# certificates it signs for the Leader; root-ca-keeper (docker-compose.yaml)
+	# switches to the next root CA once the active one has <= the Leader's
+	# certificate lifetime + 1 min left, so they are never cut.
+	ca_ttl = "${ROOT_CA_TTL}"
+	# Agent-SVID of root-agent (the Leader satellite), ROOT_AGENT_TTL: same as
+	# the Leader's intermediate CA (real 48 h, x30 96 min). The agent renews it
+	# at half its lifetime.
+	agent_ttl = "${ROOT_AGENT_TTL}"
+}
+
+plugins {
+	DataStore "sql" {
+		plugin_data {
+			database_type = "sqlite3"
+			connection_string = "/opt/spire/data/server/datastore.sqlite3"
+		}
+	}
+	NodeAttestor "x509pop" {
+		plugin_data {
+			ca_bundle_path = "/opt/spire/conf/server/agent-cacert.pem"
+		}
+	}
+	KeyManager "memory" {
+		plugin_data = {}
+	}
+}

@@ -1,0 +1,26 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-test
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: default
+
+      volumes:
+      - name: spire-agent-socket
+        hostPath:
+          path: /run/spire/sockets
+          type: Directory
+
+      containers:
+      - name: k6
+        image: grafana/k6
+        command: ["k6", "run", "-"]
+        stdin: true
+
+        volumeMounts:
+        - name: spire-agent-socket
+          mountPath: /run/spire/sockets
+          readOnly: true

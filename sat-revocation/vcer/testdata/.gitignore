@@ -1,0 +1,6 @@
+# vectors.json.gz IS committed (TestCrossCheckVCER needs it). Regenerate from
+# the original VCER code with:
+#   python3 vcer/testdata/gen_vectors.py <path-to-VCER> vcer/testdata/vectors.json
+#   gzip -9 -n -f vcer/testdata/vectors.json
+# An uncompressed vectors.json (if present) is used instead and not committed.
+vectors.json

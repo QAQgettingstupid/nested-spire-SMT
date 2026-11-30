@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LEO 撤銷樹模擬</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Widgets/widgets.css">
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<style>
+:root{--card:rgba(14,24,43,.9);--line:#2c3e5f;--text:#e6edf7;--muted:#9fb3d1;
+--ok:#c0dd97;--ok-bg:#27500a;--warn:#fac775;--warn-bg:#633806;--bad:#f7c1c1;--bad-bg:#791f1f;--off:#d3d1c7;--off-bg:#444441}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--text);
+font-family:system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;font-size:14px;line-height:1.5}
+#globe{position:fixed;inset:0}
+.ov{position:fixed;z-index:5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(6px)}
+.tl{top:14px;left:14px;padding:12px 16px;max-width:min(560px,calc(100vw - 28px))}
+.tl h1{font-size:18px;font-weight:600;margin:0 0 4px}
+.tl #pass{font-size:13px}
+.tl #pass b{color:#fff;font-weight:600}
+.hint{font-size:12px;color:var(--muted);margin-top:4px}
+.tr{top:14px;right:14px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.tr .card{padding:6px 8px}
+.tc{top:14px;left:50%;transform:translateX(-50%);max-width:600px}
+.banner{background:var(--bad-bg);color:var(--bad);padding:10px 14px;border-radius:8px;white-space:pre-wrap}
+.side{top:108px;right:14px;width:340px;max-width:calc(100vw - 28px);max-height:calc(100vh - 270px);overflow-y:auto;padding:10px 14px 14px;display:none}
+.side.show{display:block}
+.stop{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin-bottom:6px}
+.br{right:14px;bottom:42px;padding:9px 12px;font-size:12px;max-width:min(520px,calc(100vw - 210px))}
+.legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:4px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.br .muted{color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.panel h2{font-size:17px;margin:0;font-weight:600}
+.pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;white-space:nowrap}
+.p-ok{background:var(--ok-bg);color:var(--ok)}.p-warn{background:var(--warn-bg);color:var(--warn)}
+.p-bad{background:var(--bad-bg);color:var(--bad)}.p-off{background:var(--off-bg);color:var(--off)}
+.wl{border-top:1px solid var(--line);padding:9px 0 4px}
+.wl .path{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+.wl .meta{font-size:12px;color:var(--muted);margin-top:2px}
+.wl.rev .path{text-decoration:line-through;color:var(--muted)}
+.cd{font-variant-numeric:tabular-nums}
+button{font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
+button:hover,button.on{border-color:#8fa6cc;background:#1c2d4d;color:#fff}
+.panel button:hover{border-color:var(--bad);color:var(--bad);background:transparent}
+.empty{color:var(--muted);font-size:13px;padding:6px 0}
+.muted{color:var(--muted)}
+.ev{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ev time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ev.error{color:var(--bad)}.ev.warn{color:var(--warn)}
+.evbtn{font-size:13px;padding:3px 12px}
+.badge{display:none;margin-left:6px;background:#e24b4a;color:#fff;border-radius:999px;padding:0 7px;font-size:11px}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:380px;max-width:92vw;background:rgba(14,24,43,.97);border-left:1px solid var(--line);
+transform:translateX(100%);visibility:hidden;transition:transform .25s ease,visibility 0s linear .25s;z-index:30;display:flex;flex-direction:column}
+.drawer.open{transform:translateX(0);visibility:visible;box-shadow:-8px 0 24px rgba(0,0,0,.4);transition:transform .25s ease}
+@media (prefers-reduced-motion:reduce){.drawer,.drawer.open{transition:none}}
+.dhead{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.dhead h2{font-size:16px;margin:0;font-weight:600}
+.dbody{overflow-y:auto;padding:4px 16px 16px;flex:1}
+#toast{position:fixed;bottom:60px;left:50%;transform:translateX(-50%);background:#e6edf7;color:#101c31;padding:8px 14px;border-radius:8px;display:none;max-width:360px;z-index:40}
+.linkcard{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.linkcard label{display:flex;gap:5px;align-items:center;font-size:12px;color:var(--muted);cursor:pointer}
+.linkcard select{font:inherit;font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:#0e182b;color:var(--text)}
+#modeline{display:none;margin-top:6px;padding:5px 9px;border-radius:6px;font-size:12px}
+#modeline.preview{display:block;background:#1c2d4d;color:#cfe0f7}
+#modeline.demo{display:block;background:var(--warn-bg);color:var(--warn)}
+.lk-up{color:var(--ok)}.lk-down{color:var(--bad)}
+.auth{top:150px;left:14px;width:400px;max-width:calc(100vw - 28px);max-height:calc(100vh - 210px);overflow-y:auto;padding:10px 14px 12px;display:none}
+.auth.show{display:block}
+.auth h3{font-size:14px;margin:0;font-weight:600}
+.ar{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ar .msg{font-size:11px;color:var(--muted);word-break:break-all}
+.ok-t{color:var(--ok)}.bad-t{color:var(--bad)}
+.small{font-size:12px;color:var(--muted)}
+.vrow{display:flex;gap:6px;align-items:center;margin:8px 0}
+.vrow select{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#0e182b;color:var(--text)}
+.vres{border-top:1px solid var(--line);padding:6px 0;font-size:13px}
+.vres .who{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:var(--muted);word-break:break-all}
+.sec{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+table.mx{border-collapse:collapse;margin-top:6px;font-size:12px}
+.mx th,.mx td{border:1px solid var(--line);padding:2px 5px;text-align:center;min-width:24px}
+.mx th.rl{text-align:left;font-weight:400;white-space:nowrap}
+.mx td.ok{background:var(--ok-bg);color:var(--ok)}.mx td.no{background:var(--bad-bg);color:var(--bad)}.mx td.self{color:var(--muted)}
+.tree{font-size:13px;margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}
+.tree code,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;margin:4px 0}
+.kv span:nth-child(odd){color:var(--muted)}
+.btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.panel button.safe:hover{border-color:var(--ok);color:var(--ok)}
+.rv{border-top:1px solid var(--line);padding:5px 0;font-size:12px}
+@media (max-width:760px){.side{top:auto;bottom:42px;max-height:45vh}.br{display:none}}
+</style>
+</head>
+<body>
+<div id="globe"></div>
+<div class="ov tl card">
+  <h1>LEO Nested SPIRE 星地模擬・SMT 撤銷樹</h1>
+  <div id="pass">計算過境時間中……</div>
+  <div id="linkline" style="font-size:13px;margin-top:2px">星地鏈路（實際網路）：—</div>
+  <div id="modeline"></div>
+  <div class="hint">點衛星：查看憑證、執行撤銷（點 leader 衛星可看撤銷樹）・雙擊衛星：放大跟隨，再雙擊或按 Esc 回到原視角</div>
+</div>
+<div class="ov tr">
+  <div class="card linkcard">
+    <button id="linkbtn">切斷星地鏈路</button>
+    <label title="照福衛八號的過境時間，用 tc netem 控制星地封包遺失（不拔網路）"><input type="checkbox" id="autolink" checked>自動照過境切換</label>
+    <button id="authbtn">服務身分驗證</button>
+  </div>
+  <div class="card row"><span class="muted" id="updated">載入中……</span>
+    <button id="evbtn" class="evbtn">事件紀錄<span id="evbadge" class="badge"></span></button></div>
+</div>
+<div class="ov tc" id="banner"></div>
+<section class="ov auth card" id="auth">
+  <div class="stop"><span>服務之間的身分驗證</span><button id="authclose" aria-label="關閉">✕</button></div>
+  <div class="small">讓來源衛星立刻用自己的 X.509-SVID 和 PoI 連目標衛星一次（mTLS + PoI 交換）：雙方各自用 PoI 重算 root，比對手上 Leader 簽章的 root，判斷對方是否已被撤銷。過程不需要連到地面，也不需要問 Leader。</div>
+  <div class="vrow"><select id="vsrc" aria-label="來源服務"></select><span>→</span>
+    <select id="vdst" aria-label="目標服務"></select><button id="vgo">驗證</button></div>
+  <div id="vlog"></div>
+  <div class="sec"><b style="font-size:13px">全部互相驗證</b><button id="mgo">執行</button></div>
+  <div id="matrix"><div class="empty">每個服務都向其他所有服務驗證一次，列＝出示身分的來源，欄＝驗證的目標</div></div>
+</section>
+<aside class="ov side card" id="side">
+  <div class="stop"><span>衛星資訊</span><button id="sideclose" aria-label="關閉">✕</button></div>
+  <div id="panel" class="panel"></div>
+</aside>
+<div class="ov br card">
+  <div class="legend"><b style="font-weight:600">憑證（填色）</b>
+    <span><span class="dot" style="background:#97c459"></span>有效</span>
+    <span><span class="dot" style="background:#e24b4a"></span>已撤銷／封鎖</span>
+  </div>
+  <div class="legend"><b style="font-weight:600">連線（外框）</b>
+    <span><span class="dot" style="background:#555;box-shadow:0 0 0 1.5px #fff"></span>正常</span>
+    <span><span class="dot" style="background:#555;box-shadow:0 0 0 3px #ef9f27"></span>失聯</span>
+    <span><span class="dot" style="background:#555;box-shadow:0 0 0 3px #888780"></span>離線</span>
+  </div>
+  <div class="legend" style="margin-bottom:0"><b style="font-weight:600">leader 外框</b>
+    <span><span class="dot" style="background:#555;box-shadow:0 0 0 3px #5dcaa5"></span>星地連通</span>
+    <span><span class="dot" style="background:#555;box-shadow:0 0 0 3px #888780"></span>星地斷線</span>
+  </div>
+</div>
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="dhead"><h2>事件紀錄</h2><button id="evclose" aria-label="關閉">✕</button></div>
+  <div id="events" class="dbody"></div>
+</aside>
+<div id="toast"></div>
+<script>
+const GS = {name: '地面站', lon: 121.0, lat: 24.78};
+const MIN_EL = 10;
+const SPACING_MIN = 2;
+const SAT_OFFSETS = [-4, -3, -2, -1, 1, 2, 3];
+// 模擬時間：由後端 /api/state 的 linksim 決定（後端照它決定 netem）。正常版 scale=1；縮放版 scale=30。
+// offset＝後端時鐘 − 瀏覽器時鐘（served_at 加上往返時間的一半），VM 與 Windows 的時鐘差也一起修正
+const CFG = {scale: 1, epoch: Date.now() / 1000, offset: 0};
+// 依版本算出「現在的模擬時間」：起點 + 經過的真實時間 × 倍數（正常版＝真實時間）
+const simNowMs = () => (CFG.epoch + (Date.now() / 1000 + CFG.offset - CFG.epoch) * CFG.scale) * 1000;
+const COLOR = {ok: '#97c459', warn: '#ef9f27', bad: '#e24b4a', off: '#888780', none: '#85b7eb'};
+// workload 的狀態（後端依撤銷樹 + satnode 回報判斷）：[文字, 樣式, 倒數前綴]
+const STATUS = {
+  valid: ['在撤銷樹上・有效', 'p-ok', '憑證到期還有 '],
+  isolated: ['與 Leader 失聯・拒絕所有同伴', 'p-warn', '憑證到期還有 '],
+  stale: ['satnode 狀態過舊', 'p-warn', ''],
+  unregistered: ['SPIRE 已簽發・未進入撤銷樹', 'p-warn', ''],
+  pending: ['等待登記', 'p-warn', ''],
+  revoked_cert: ['憑證已撤銷（身分仍有效）', 'p-bad', ''],
+  revoked_id: ['身分已撤銷', 'p-bad', ''],
+  banned: ['衛星已封鎖', 'p-bad', ''],
+  offline: ['容器離線', 'p-off', '']
+};
+const TREE = {live: ['在樹上', 'p-ok'], revoked: ['已撤銷', 'p-bad'], unregistered: ['未入樹', 'p-warn'], missing: ['不在樹上', 'p-off']};
+let S = null, offset = 0, selected = null, satrec = null, tle = null;
+// 畫面上顯示的成員衛星名稱：agentN -> 衛星N（只改顯示；送給後台的名稱、SPIFFE ID 不變）
+const satName = s => (/^agent(\d+)$/.test(String(s ?? '')) ? '衛星' + String(s).slice(5) : s);
+const satText = s => String(s ?? '').replace(/(^|[^\/\w])agent(\d+)\b/g, '$1衛星$2');  // SPIFFE 路徑裡的 /agentN/ 不改
+const esc =s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nowS = () => Date.now() / 1000 + offset;
+const deg = Math.PI / 180;
+const observer = {longitude: GS.lon * deg, latitude: GS.lat * deg, height: 0.05};
+
+function fmt(sec) {
+  if (sec <= 0) return '0 秒';
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ' 時 ' : '') + (h || m ? m + ' 分 ' : '') + s + ' 秒';
+}
+const hhmm = d => d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+const simLabel = d => CFG.scale === 1 ? '' : `（模擬時間 ${hhmm(d)}）`;
+
+function ecfAt(date, lagMin) {
+  const t = new Date(date.getTime() - lagMin * 60000);
+  const pv = satellite.propagate(satrec, t);
+  if (!pv || !pv.position) return null;
+  return satellite.eciToEcf(pv.position, satellite.gstime(date));
+}
+function cart(date, lagMin) {
+  const e = ecfAt(date, lagMin);
+  return e ? new Cesium.Cartesian3(e.x * 1000, e.y * 1000, e.z * 1000) : undefined;
+}
+function elevation(date) {
+  const e = ecfAt(date, 0);
+  return e ? satellite.ecfToLookAngles(observer, e).elevation / deg : -90;
+}
+const visibleAt = date => elevation(date) >= MIN_EL;
+
+function nodeBy(svc) { return (S && S.nodes || []).find(n => n.service === svc); }
+
+// ===== 燈號分成兩類：填色＝身分／憑證狀態，外框＝連線狀態 =====
+const STALE_SEC = 15, SILENCE_SEC = 30;   // 和後端 STALE_STATUS、LEADER_SILENCE 相同
+
+// 身分／憑證狀態（能不能被信任）：只分「有效」與「已撤銷／封鎖」兩種。
+// 新憑證剛簽發、還沒進入撤銷樹的短暫期間（x30 下每次輪替都會出現）也顯示為有效，
+// 不另外顯示「待登記」；詳細狀態仍可在衛星資訊的狀態欄看到。
+function trustState(n) {
+  if (!n) return {key: 'none', label: '沒有資料', cls: 'p-off'};
+  const w = n.workloads[0] || {};
+  if (n.banned) return {key: 'bad', label: '已封鎖（整顆衛星）', cls: 'p-bad'};
+  if (w.identity_revoked) return {key: 'bad', label: '已撤銷（身分）', cls: 'p-bad'};
+  if (w.tree === 'revoked') return {key: 'bad', label: '已撤銷（僅此憑證，身分仍有效）', cls: 'p-bad'};
+  return {key: 'ok', label: '有效', cls: 'p-ok'};
+}
+// 連線狀態（現在聯不聯絡得到）：ok／isolated／offline
+function connState(n) {
+  const w = (n && n.workloads[0]) || {};
+  if (!n || n.container !== 'running' || n.satnode !== 'running')
+    return {key: 'offline', label: '離線（容器停止）', cls: 'p-off', outline: '#888780', width: 4};
+  if (w.data_age == null || w.data_age > STALE_SEC)
+    return {key: 'offline', label: '離線（超過 15 秒沒有回報）', cls: 'p-off', outline: '#888780', width: 4};
+  if (w.leader_silence != null && w.leader_silence > SILENCE_SEC)
+    return {key: 'isolated', label: '失聯（超過 30 秒沒收到 Leader 訊息，拒絕所有同伴）', cls: 'p-warn', outline: '#ef9f27', width: 4};
+  return {key: 'ok', label: '正常', cls: 'p-ok', outline: '#ffffff', width: 1.5};
+}
+// leader 衛星：填色＝中介 CA／撤銷樹是否健康，外框＝星地鏈路是否連通
+function headTrustColor() {
+  const h = (S && S.head) || {};
+  if (h['nestedA-server'] !== 'running' || h['smt-manager'] !== 'running') return COLOR.off;
+  if (!h.nested_healthy || (S && S.error)) return COLOR.bad;
+  return COLOR.ok;
+}
+function headConnStyle() {
+  return linkState() === 'up' ? {outline: '#5dcaa5', width: 4} : {outline: '#888780', width: 3};
+}
+// 後端現在是否可見：上一次 tick 的結果，過了 next_change 就換成改變後的狀態（不必等下一次輪詢）
+function backendVisible() {
+  const ls = S && S.linksim;
+  if (!ls || ls.visible == null) return null;
+  const t = simNowMs() / 1000;
+  return ls.next_change != null && t >= ls.next_change ? ls.next_visible : ls.visible;
+}
+// 星地鏈路狀態：net＝實際網路（後端回報 up／cut／detached），visible＝依軌道是否在地面站可見範圍
+// （畫面和後端同步時用後端算的，否則用畫面時間自己算）
+function linkState(d) {
+  const net = S ? S.ground_link_up : null;
+  const ls = (S && S.linksim) || {};
+  if (net === 'detached') return 'cut';                  // root-server 被拔離網路（舊狀態）
+  if (ls.forced_cut && net === 'cut') return 'cut';      // 手動切斷（netem 遺失 100%）
+  const bv = backendVisible();
+  const vis = !d && clockInSync() && bv != null ? bv : (satrec ? visibleAt(d || simDate()) : false);
+  if (!vis) return 'away';                                // 不在可見範圍
+  if (net === 'cut') return 'cut';
+  return net === 'up' ? 'up' : 'unknown';                 // 在可見範圍且網路連通
+}
+const cc = css => Cesium.Color.fromCssColorString(css);
+
+Cesium.Ion.defaultAccessToken = '';
+const viewer = new Cesium.Viewer('globe', {
+  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+    Cesium.TileMapServiceImageryProvider.fromUrl(Cesium.buildModuleUrl('Assets/Textures/NaturalEarthII'))),
+  baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+  navigationHelpButton: false, infoBox: false, fullscreenButton: false,
+  animation: true, timeline: true
+});
+viewer.scene.globe.enableLighting = true;
+viewer.camera.setView({destination: Cesium.Cartesian3.fromDegrees(121, 18, 9000000)});
+
+// 從 /api/state 讀模擬時間的倍率與起點（每次輪詢都更新，重新部署後不用重新整理頁面）
+function applyConfig(st, t0, t1) {
+  const ls = st && st.linksim;
+  if (!ls || ls.sim_epoch == null) return;
+  CFG.scale = +ls.time_scale > 0 ? +ls.time_scale : 1;
+  CFG.epoch = +ls.sim_epoch;
+  CFG.offset = (st.served_at ?? st.now) + (t1 - t0) / 2000 - t1 / 1000;
+}
+async function loadConfig() {
+  try {
+    const t0 = Date.now();
+    const st = await (await fetch('/api/state')).json();
+    applyConfig(st, t0, Date.now());
+  } catch (e) { /* 讀不到就用正常版 */ }
+}
+function setupClock() {
+  const now = Cesium.JulianDate.fromDate(new Date(simNowMs()));
+  const clock = viewer.clock;
+  clock.startTime = Cesium.JulianDate.addHours(now, -12, new Cesium.JulianDate());
+  clock.stopTime = Cesium.JulianDate.addHours(now, 24 * CFG.scale, new Cesium.JulianDate());
+  clock.currentTime = now.clone();
+  clock.clockRange = Cesium.ClockRange.UNBOUNDED;
+  clock.multiplier = CFG.scale;
+  clock.shouldAnimate = true;
+  viewer.timeline.zoomTo(clock.startTime, clock.stopTime);
+  lastSync = Date.now();
+}
+const simDate = t => Cesium.JulianDate.toDate(t || viewer.clock.currentTime);
+// 畫面時間和「應有的模擬時間」差多少秒
+const drift = () => (simDate().getTime() - simNowMs()) / 1000;
+// 畫面時鐘用 Cesium 原本的控制（時間軸、動畫轉盤）。使用者拖動時間軸、改倍速或暫停後，
+// 畫面不再代表實際網路狀態：不自動拉回，在 #modeline 提示，點「回到現在」才重新對齊
+let userMoved = false, lastSync = 0;
+viewer.timeline.addEventListener('settime', () => { userMoved = true; }, false);
+const clockInSync = () => !userMoved && viewer.clock.shouldAnimate && viewer.clock.multiplier === CFG.scale;
+const isLive = () => clockInSync();
+function syncClock(force) {
+  const clock = viewer.clock;
+  if (force) {
+    clock.currentTime = Cesium.JulianDate.fromDate(new Date(simNowMs()));
+    clock.multiplier = CFG.scale;
+    clock.shouldAnimate = true;
+    userMoved = false; lastSync = Date.now(); passCache = {key: 0};
+    return;
+  }
+  if (!clockInSync()) return;
+  // 同步中：每 60 秒校正一次，誤差超過 5 秒模擬時間才調整（分頁被瀏覽器暫停後超過 60 秒就立刻校正）
+  const d = Math.abs(drift());
+  if ((Date.now() - lastSync >= 60000 && d > 5) || d > 60) {
+    clock.currentTime = Cesium.JulianDate.fromDate(new Date(simNowMs()));
+    lastSync = Date.now(); passCache = {key: 0};
+  } else if (Date.now() - lastSync >= 60000) lastSync = Date.now();
+}
+
+function buildScene() {
+  const gsPos = Cesium.Cartesian3.fromDegrees(GS.lon, GS.lat, 0);
+  const ER = 6371, H = 560;
+  const lam = Math.acos(ER * Math.cos(MIN_EL * deg) / (ER + H)) - MIN_EL * deg;
+  const footprint = lam * ER * 1000;
+
+  viewer.entities.add({
+    id: 'gs', position: gsPos,
+    point: {pixelSize: 11, color: cc('#5dcaa5'), outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY},
+    label: {text: '地面站 root-server', font: '14px sans-serif', pixelOffset: new Cesium.Cartesian2(0, 22),
+      fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(16,28,49,0.75)')}
+  });
+  viewer.entities.add({
+    id: 'gs-area', position: gsPos,
+    ellipse: {semiMajorAxis: footprint, semiMinorAxis: footprint, height: 0,
+      material: cc('rgba(93,202,165,0.16)'), outline: true, outlineColor: cc('rgba(93,202,165,0.7)')}
+  });
+
+  viewer.entities.add({
+    id: 'orbit',
+    polyline: {
+      width: 1.2, material: cc('rgba(255,255,255,0.45)'),
+      positions: new Cesium.CallbackProperty(t => {
+        const d = simDate(t), pts = [];
+        for (let m = -50; m <= 50; m += 1) {
+          const p = cart(d, -m);
+          if (p) pts.push(p);
+        }
+        return pts;
+      }, false)
+    }
+  });
+
+  viewer.entities.add({
+    id: 'nestedA-agent',
+    position: new Cesium.CallbackProperty(t => cart(simDate(t), 0), false),
+    point: {pixelSize: 17, color: new Cesium.CallbackProperty(() => cc(headTrustColor()), false),
+      outlineColor: new Cesium.CallbackProperty(() => cc(headConnStyle().outline), false),
+      outlineWidth: new Cesium.CallbackProperty(() => headConnStyle().width, false),
+      disableDepthTestDistance: Number.POSITIVE_INFINITY},
+    label: {text: 'leader衛星 (中介ＣＡ)', font: '14px sans-serif', pixelOffset: new Cesium.Cartesian2(0, -24),
+      fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(60,52,137,0.8)')}
+  });
+
+  viewer.entities.add({
+    id: 'gs-link',
+    polyline: {
+      width: 2.5,
+      show: new Cesium.CallbackProperty(t => !!S && satrec && visibleAt(simDate(t)), false),
+      positions: new Cesium.CallbackProperty(t => {
+        const p = cart(simDate(t), 0);
+        return p ? [gsPos, p] : [];
+      }, false),
+      material: new Cesium.PolylineDashMaterialProperty({
+        // 紅＝網路真的不通（手動切斷、遺失 100%、root-server 被拔離）；綠＝畫面時間就是現在，網路連通；藍＝預覽中的預測連線
+        color: new Cesium.CallbackProperty(() => cc(
+          S && (S.ground_link_up === 'detached' || (S.ground_link_up === 'cut' && isLive())) ? '#e24b4a'
+            : isLive() ? '#5dcaa5' : '#85b7eb'), false),
+        dashLength: 14
+      })
+    }
+  });
+}
+
+let satsBuilt = '';
+function buildSats() {
+  const sats = (S.nodes || []).filter(n => n.service !== 'nestedA-agent').map(n => n.service);
+  const key = sats.join(',');
+  if (key === satsBuilt || !satrec) return;
+  for (const id of satsBuilt.split(',').filter(Boolean)) {
+    viewer.entities.removeById(id);
+    viewer.entities.removeById('lk-' + id);
+  }
+  satsBuilt = key;
+  sats.forEach((svc, i) => {
+    const lag = (SAT_OFFSETS[i] ?? (i + 1)) * SPACING_MIN;
+    const pos = t => cart(simDate(t), lag);
+    viewer.entities.add({
+      id: 'lk-' + svc,
+      polyline: {
+        width: 1.5,
+        positions: new Cesium.CallbackProperty(t => {
+          const a = cart(simDate(t), 0), b = pos(t);
+          return a && b ? [a, b] : [];
+        }, false),
+        // 星間鏈路（衛星 ↔ leader）只表示連線：正常＝藍色實線，失聯＝橘色虛線，離線＝灰色虛線
+        material: new Cesium.PolylineDashMaterialProperty({
+          color: new Cesium.CallbackProperty(() => {
+            const c = connState(nodeBy(svc)).key;
+            return cc(c === 'offline' ? 'rgba(136,135,128,0.6)' : c === 'isolated' ? '#ef9f27' : 'rgba(127,168,216,0.85)');
+          }, false),
+          // 正常時間隙也塗同色＝看起來是實線；異常時間隙透明＝虛線
+          gapColor: new Cesium.CallbackProperty(() =>
+            connState(nodeBy(svc)).key === 'ok' ? cc('rgba(127,168,216,0.85)') : Cesium.Color.TRANSPARENT, false),
+          dashLength: 12
+        })
+      }
+    });
+    viewer.entities.add({
+      id: svc,
+      position: new Cesium.CallbackProperty(pos, false),
+      point: {pixelSize: 12,
+        color: new Cesium.CallbackProperty(() => cc(COLOR[trustState(nodeBy(svc)).key]), false),         // 填色＝憑證狀態
+        outlineColor: new Cesium.CallbackProperty(() => cc(connState(nodeBy(svc)).outline), false),      // 外框＝連線狀態
+        outlineWidth: new Cesium.CallbackProperty(() => connState(nodeBy(svc)).width, false),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY},
+      label: {text: satName(svc), font: '13px sans-serif', pixelOffset: new Cesium.Cartesian2(0, -18),
+        fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(16,28,49,0.7)')}
+    });
+  });
+}
+
+function closePanel() {
+  selected = null;
+  document.getElementById('side').classList.remove('show');
+}
+viewer.selectedEntityChanged.addEventListener(e => {
+  const id = e && e.id;
+  if (id === 'nestedA-agent' || (S && nodeBy(id))) { selected = id; renderPanel(); }
+  else closePanel();
+});
+document.getElementById('sideclose').onclick = () => { viewer.selectedEntity = undefined; closePanel(); };
+
+function findEdge(from, wantVisible, maxMin) {
+  let t = from.getTime();
+  const end = t + maxMin * 60000;
+  while (t < end) {
+    t += 30000;
+    if (visibleAt(new Date(t)) === wantVisible) {
+      let lo = t - 30000, hi = t;
+      while (hi - lo > 1000) {
+        const mid = (lo + hi) / 2;
+        if (visibleAt(new Date(mid)) === wantVisible) hi = mid; else lo = mid;
+      }
+      return new Date(hi);
+    }
+  }
+  return null;
+}
+let passCache = {key: 0};
+// 畫面和後端同步時，過境時間以後端的 next_change 為準（後端照它決定 netem）；
+// 拖動時間軸預覽時，用畫面時間自己算
+function updatePass() {
+  if (!satrec) return;
+  const ls = S && S.linksim;
+  if (ls && ls.visible != null && clockInSync()) {
+    const t = simNowMs() / 1000, d = new Date(t * 1000);
+    const el_ = document.getElementById('pass');
+    if (ls.next_change != null && t >= ls.next_change) {   // 已經過了 next_change，等下一次輪詢帶來新的
+      el_.innerHTML = backendVisible() ? '<b>leader衛星在地面站上空</b>　（更新中……）' : '<b>星地斷線中</b>　（更新中……）';
+      return;
+    }
+    if (ls.visible) {
+      const left = ls.next_change != null ? ls.next_change - t : null;
+      el_.innerHTML = `<b>leader衛星在地面站上空</b>　仰角 ${esc(ls.elevation)}°，約 ${left != null ? fmt(left) : '—'} 後離開${simLabel(d)}`;
+    } else if (ls.next_change != null) {
+      const aos = new Date(ls.next_change * 1000);
+      el_.innerHTML = `<b>星地斷線中</b>　下次過境 ${hhmm(aos)}（${fmt(ls.next_change - t)} 後），持續約 `
+        + `${ls.pass_end ? Math.round((ls.pass_end - ls.next_change) / 60) : '—'} 分鐘${simLabel(d)}`;
+    } else {
+      el_.innerHTML = '<b>星地斷線中</b>　24 小時內沒有過境';
+    }
+    return;
+  }
+  const d = simDate();
+  const el = elevation(d);
+  const el_ = document.getElementById('pass');
+  if (el >= MIN_EL) {
+    const los = findEdge(d, false, 30);
+    el_.innerHTML = `<b>leader衛星在地面站上空</b>　仰角 ${el.toFixed(0)}°，約 ${los ? fmt((los - d) / 1000) : '—'} 後離開${simLabel(d)}`;
+    return;
+  }
+  if (!passCache.aos || d >= passCache.aos || d.getTime() < passCache.key) {
+    const aos = findEdge(d, true, 24 * 60);
+    const los = aos ? findEdge(aos, false, 30) : null;
+    passCache = {key: d.getTime(), aos, los};
+  }
+  const {aos, los} = passCache;
+  el_.innerHTML = aos
+    ? `<b>星地斷線中</b>　下次過境 ${hhmm(aos)}（${fmt((aos - d) / 1000)} 後），持續約 ${los ? Math.round((los - aos) / 60000) : '—'} 分鐘${simLabel(d)}`
+    : '<b>星地斷線中</b>　24 小時內沒有過境';
+}
+
+function containerPill(st) {
+  const cls = st === 'running' ? 'p-ok' : (st === '未建立' ? 'p-off' : 'p-bad');
+  return `<span class="pill ${cls}">${esc(st || '未知')}</span>`;
+}
+function agentPill(n) {
+  if (n.banned) return '<span class="pill p-bad">agent 已封鎖</span>';
+  return n.attested ? '<span class="pill p-ok">已向 nestedA-server 認證</span>'
+                    : '<span class="pill p-off">未向 nestedA-server 認證</span>';
+}
+function okPill(ok, yes, no) { return `<span class="pill ${ok ? 'p-ok' : 'p-bad'}">${ok ? yes : no}</span>`; }
+const short = (x, n = 8) => x ? esc(String(x).slice(0, n)) + '..' : '-';
+const agoTxt = s => s == null ? '?' : fmt(s) + '前';
+function treePill(t, why) {
+  const [txt, cls] = TREE[t] || ['?', 'p-off'];
+  return `<span class="pill ${cls}" title="${esc(why || '')}">${txt}</span>`;
+}
+// 成員回報的 PoI 不直接採信：成員和 Leader 在同一版 root 時，與 Leader 計算的 PoI 比對
+function poiHtml(w) {
+  if (w.poi_check === 'diff') return '<span class="bad-t">與 Leader 不符</span>';
+  if (w.poi_check === 'absent') return '<span class="bad-t">無效（Leader 的樹上沒有這個憑證）</span>';
+  if (w.poi_check === 'same') return '<span class="ok-t">有效（與 Leader 相同）</span>';
+  return (w.poi_valid ? '<span class="ok-t">有效</span>' : '<span class="bad-t">無效</span>')
+    + ' <span class="muted">（成員自己的回報，不在 Leader 目前的 root 上，無法比對）</span>';
+}
+function workloadsHtml(n) {
+  const trust = trustState(n), conn = connState(n);
+  return n.workloads.map(w => {
+    const revoked = trust.key === 'bad';
+    const prefix = trust.key === 'ok' ? '憑證到期還有 ' : '';
+    const busy = !!n.busy;
+    const btns = [];
+    if (w.identity_revoked) btns.push(`<button class="safe" ${busy ? 'disabled' : ''} onclick="act('unrevoke','${esc(n.service)}')">解除撤銷</button>`);
+    else if (!n.banned) {
+      btns.push(`<button ${busy ? 'disabled' : ''} onclick="act('revoke','${esc(n.service)}')">撤銷身分</button>`);
+      if (w.tree === 'live') btns.push(`<button ${busy ? 'disabled' : ''} onclick="act('revoke-cert','${esc(n.service)}')">撤銷此憑證</button>`);
+    }
+    return `<div class="wl ${revoked ? 'rev' : ''}">
+      <div class="muted" style="font-size:12px">workload 憑證（X.509-SVID）</div>
+      <div class="path">${esc(w.spiffe_id)}</div>
+      <div class="kv" style="margin-top:6px">
+        <span>憑證</span><span><span class="pill ${trust.cls}">${trust.label}</span>
+          ${prefix && w.expiry ? `<span class="cd meta" data-exp="${w.expiry}" data-prefix="${prefix}"></span>` : ''}</span>
+        <span>連線</span><span><span class="pill ${conn.cls}">${conn.label}</span></span>
+      </div>
+      <div class="kv">
+        <span>序號</span><span class="mono">${short(w.serial, 16)}</span>
+        <span>撤銷樹</span><span>${treePill(w.tree, w.why)}${w.why ? ' <span class="muted">' + esc(w.why) + '</span>' : ''}</span>
+        <span>root 版本</span><span>#${esc(w.root_seq ?? '-')}（撤銷門檻 #${esc(w.floor ?? '-')}）${S.tree && w.root_seq != null && w.root_seq < S.tree.seq ? ' <span class="pill p-warn">落後</span>' : ''}</span>
+        <span>自己的 PoI</span><span>${poiHtml(w)}</span>
+        <span>satnode 回報</span><span>${agoTxt(w.data_age)}${w.leader_silence != null ? '・Leader 訊息 ' + agoTxt(w.leader_silence) : ''}</span>
+      </div>
+      ${w.note ? `<div class="meta">${esc(w.note)}</div>` : ''}
+      <div class="btns">${btns.join('')}</div>
+    </div>`;
+  }).join('');
+}
+function agentSvidHtml(n) {
+  const a = n.agent_svid || {};
+  return `<div class="wl">
+    <div class="muted" style="font-size:12px">Agent-SVID（衛星本身的身分）</div>
+    <div class="path">${esc(a.spiffe_id || '-')}</div>
+    <div class="kv">
+      <span>序號</span><span class="mono">${short(a.serial, 16)}</span>
+      <span>撤銷樹</span><span>${treePill(a.tree, a.why)}${a.why ? ' <span class="muted">' + esc(a.why) + '</span>' : ''}</span>
+      ${a.expiry ? `<span>效期</span><span class="cd" data-exp="${a.expiry}" data-prefix="還有 "></span>` : ''}
+    </div></div>`;
+}
+function matrixRow(n) {
+  const cells = Object.entries(n.mtls || {}).sort();
+  if (!cells.length) return '';
+  return `<div class="wl"><div class="muted" style="font-size:12px">最近一輪 mTLS（每 20 秒，由 ${esc(satName(n.service))} 發起）</div>
+    <div class="row" style="margin-top:4px">${cells.map(([p, r]) =>
+      `<span class="pill ${r.ok ? 'p-ok' : 'p-bad'}" title="${esc(r.reason)}">${esc(satName(p))} ${r.ok ? '✓' : '✗'}</span>`).join('')}</div></div>`;
+}
+// 部署版本（.env 的 PROFILE、TIME_SCALE、commit）：放在 leader 衛星側邊面板的一行文字
+function profileText() {
+  const p = S && S.profile, dash = (S && S.dashboard) || {};
+  const hint = dash.port_hint ? `<br><span style="color:var(--warn)">${esc(dash.port_hint)}</span>` : '';
+  if (!p) return '部署版本：<span class="bad-t">未知</span>（找不到 .env，請用 scripts/set-env.sh &lt;profile&gt; 部署）' + hint;
+  const when = p.deployed_at ? new Date(p.deployed_at).toLocaleString() : '—';
+  return `部署版本：<b>${esc(p.name)}</b>・倍率 x${esc(p.time_scale ?? '?')}・commit ${esc(p.git_commit || 'unknown')}・${esc(when)} 部署` + hint;
+}
+function headPanel() {
+  const h = S.head || {}, t = S.tree || {}, sp = t.spire || {};
+  const revIds = (t.revoked_ids || []).map(id => {
+    const m = /\/nestedA\/(agent\d+)\/workload$/.exec(id);
+    const sat = m ? m[1] : (S.nodes || []).find(n => n.agent_id === id)?.service;
+    const isAgent = !m;
+    return `<div class="rv row" style="justify-content:space-between"><span>${esc(sat ? satName(sat) : id)}${isAgent ? ' 的 agent（衛星已封鎖）' : ' workload 身分'}</span>
+      ${sat ? `<button class="safe" onclick="act('${isAgent ? 'unban' : 'unrevoke'}','${esc(sat)}')">${isAgent ? '解除封鎖' : '解除撤銷'}</button>` : ''}</div>`;
+  }).join('') || '<div class="empty">沒有</div>';
+  const revLeaves = (t.revoked_leaves || []).slice(0, 12).map(l =>
+    `<div class="rv"><b>${esc(satText(l.who))}</b> <span class="mono">${short(l.serial)}</span><div class="muted">${esc(l.why)}</div></div>`).join('')
+    || '<div class="empty">沒有</div>';
+  return `<h2>leader衛星（中介ＣＡ・撤銷樹）</h2>
+    <div class="small" style="margin-top:4px">${profileText()}</div>
+    <div class="row" style="margin:6px 0">nestedA-server ${containerPill(h['nestedA-server'])} smt-manager ${containerPill(h['smt-manager'])}</div>
+    <div class="row" style="margin-bottom:6px">root-agent ${containerPill(h['root-agent'])}　星地鏈路 ${{
+      cut: '<span class="pill p-warn">網路已切斷</span>', away: '<span class="pill p-warn">不在可見範圍</span>',
+      up: '<span class="pill p-ok">連線中</span>', unknown: '<span class="pill p-off">未知</span>'}[linkState()]}</div>
+    <div class="wl"><div class="muted" style="font-size:12px">撤銷樹（smt-manager）</div>
+      <div class="kv">
+        <span>root 版本</span><span>#${esc(t.seq ?? '-')}　<span class="mono">${short(t.root, 16)}</span></span>
+        <span>最近一次撤銷</span><span>#${esc(t.last_revoke ?? 0)}</span>
+        <span>葉節點</span><span>${esc(t.leaves ?? '-')} 個（Agent-SVID ${esc(t.agent_leaves ?? '-')}、workload ${esc((t.leaves ?? 0) - (t.agent_leaves ?? 0))}）</span>
+        <span>epoch</span><span class="mono">${esc(t.epoch || '-')}</span>
+        <span>狀態存檔</span><span>${t.state_error ? '<span class="bad-t">失敗：' + esc(t.state_error) + '</span>' : t.state_file ? '已存檔' : '<span class="bad-t">只在記憶體</span>'}</span>
+      </div></div>
+    <div class="wl"><div class="muted" style="font-size:12px">撤銷中的身分</div>${revIds}</div>
+    <div class="wl"><div class="muted" style="font-size:12px">已撤銷、尚未過期的憑證（${(t.revoked_leaves || []).length}）</div>${revLeaves}</div>
+    <div class="wl"><div class="muted" style="font-size:12px">SPIRE 同步（nestedA-server）</div>
+      <div class="kv">
+        <span>上次比對</span><span>${sp.last_sync ? agoTxt(nowS() - sp.last_sync) : '-'}</span>
+        <span>agent／entry</span><span>${esc(sp.agents ?? '-')}／${esc(sp.entries ?? '-')}</span>
+        <span>已封鎖</span><span>${esc((sp.banned || []).join('、') || '無')}</span>
+        <span>未入樹</span><span>${esc((sp.unregistered || []).join('、') || '無')}</span>
+        <span>最近變動</span><span>${esc(sp.last_event || '-')}</span>
+        ${sp.last_error ? `<span>錯誤</span><span class="bad-t">${esc(sp.last_error)}</span>` : ''}
+      </div></div>`;
+}
+function renderPanel() {
+  const p = document.getElementById('panel');
+  if (!selected || !S) return;
+  document.getElementById('side').classList.add('show');
+  if (selected === 'nestedA-agent') { p.innerHTML = headPanel(); tick(); return; }
+  const n = nodeBy(selected);
+  if (!n) { closePanel(); return; }
+  const banBtn = n.busy ? `<span class="pill p-warn">${esc(n.busy)}中…</span>`
+    : n.banned || (n.agent_svid || {}).identity_revoked
+      ? `<button class="safe" onclick="act('unban','${esc(n.service)}')">解除封鎖</button>`
+      : `<button onclick="act('ban','${esc(n.service)}')">封鎖衛星</button>`;
+  p.innerHTML = `
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h2>${esc(satName(n.service))}</h2>${banBtn}
+    </div>
+    <div class="row" style="margin-bottom:6px">agent ${containerPill(n.container)} satnode ${containerPill(n.satnode)} ${agentPill(n)}</div>
+    ${workloadsHtml(n)}
+    ${agentSvidHtml(n)}
+    ${matrixRow(n)}`;
+  tick();
+}
+function tick() {
+  document.querySelectorAll('[data-exp]').forEach(el => {
+    el.textContent = el.dataset.prefix + fmt(+el.dataset.exp - nowS());
+  });
+}
+
+function render() {
+  document.getElementById('updated').textContent = '最後更新 ' + new Date(S.now * 1000).toLocaleTimeString();
+  document.getElementById('banner').innerHTML = S.error ? `<div class="banner">${esc(S.error)}</div>` : '';
+  buildSats();
+  renderPanel();
+  renderLink();
+  renderSelects();
+  renderVerify();
+  renderMatrix();
+  document.getElementById('events').innerHTML = (S.events || []).map(e =>
+    `<div class="ev ${e.level}"><time>${new Date(e.t * 1000).toLocaleTimeString()}</time><span>${esc(e.msg)}</span></div>`
+  ).join('') || '<div class="empty">目前沒有事件</div>';
+  updateBadge();
+}
+let evSeen = 0;
+const drawer = () => document.getElementById('drawer');
+function latestEv() { return Math.max(0, ...(S && S.events || []).map(e => e.t)); }
+function updateBadge() {
+  const b = document.getElementById('evbadge');
+  if (drawer().classList.contains('open')) evSeen = latestEv();
+  const n = (S && S.events || []).filter(e => e.t > evSeen).length;
+  b.textContent = n > 99 ? '99+' : n;
+  b.style.display = n ? 'inline-block' : 'none';
+}
+function toggleDrawer(open) {
+  const d = drawer();
+  open = open ?? !d.classList.contains('open');
+  d.classList.toggle('open', open);
+  d.setAttribute('aria-hidden', !open);
+  document.getElementById('evbtn').classList.toggle('on', open);
+  updateBadge();
+}
+document.getElementById('evbtn').onclick = () => toggleDrawer();
+document.getElementById('evclose').onclick = () => toggleDrawer(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') toggleDrawer(false); });
+async function load() {
+  try {
+    const t0 = Date.now();
+    const r = await fetch('/api/state');
+    S = await r.json();
+    const t1 = Date.now();
+    applyConfig(S, t0, t1);
+    offset = CFG.offset;
+    render();
+  } catch (e) {
+    document.getElementById('updated').textContent = '無法連線到儀表板後端';
+  }
+}
+async function loadTle() {
+  const r = await fetch('/api/tle');
+  tle = await r.json();
+  satrec = satellite.twoline2satrec(tle.line1, tle.line2);
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 3500);
+}
+// 下一次換發的時間：SPIRE 把 NotBefore 往前 10 秒、在效期過半時換發，
+// 所以約在發出後 (TTL + 10) / 2 − 10 秒（x30 的 30 秒約 10 秒、real 的 900 秒約 7 分半）
+function rotateText() {
+  const ttl = S && S.profile && S.profile.workload_svid_ttl;
+  return ttl ? `下次換發（約 ${fmt(Math.max(1, (ttl + 10) / 2 - 10))}內）` : '下次換發';
+}
+// 撤銷操作：全部由後端交給 Leader 上的撤銷程式（smt-manager 管理介面）執行
+const ACT_CONFIRM = {
+  'revoke': s => `確定要撤銷 ${s} 的 workload 身分？\n\n・它目前的憑證立刻從撤銷樹移除，所有衛星會拒絕它\n・SPIRE 的註冊項目同時移除，不再簽發新憑證\n・之後可以按「解除撤銷」恢復`,
+  'revoke-cert': s => `確定只撤銷 ${s} 目前這一張憑證？\n\n・這張憑證立刻從撤銷樹移除\n・身分仍有效，${rotateText()}的新憑證會被接受`,
+  'unrevoke': s => `解除 ${s} 的身分撤銷？\n\nSPIRE 會重建註冊項目，幾秒內換發新憑證並重新進入撤銷樹。`,
+  'ban': s => `確定要封鎖衛星 ${s}？\n\n・它的 Agent-SVID 和 workload 憑證都會從撤銷樹撤銷\n・SPIRE 同時封鎖這個 agent，agent 程序會停止`,
+  'unban': s => `解除 ${s} 的封鎖？\n\n會在 SPIRE 解除封鎖並重新啟動這顆衛星的容器（約 10–20 秒），重新認證後恢復。`
+};
+let actBusy = false;
+async function act(action, sat) {
+  if (actBusy || !confirm(ACT_CONFIRM[action](sat))) return;
+  actBusy = true;
+  toast('執行中……');
+  try {
+    const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, sat})});
+    const d = await r.json();
+    toast(d.ok ? d.message : '失敗：' + (d.message || ''));
+    if (d.state) { S = d.state; render(); }  // 回應裡就是操作後的最新狀態
+    setTimeout(load, 1500);
+  } catch (e) {
+    toast('無法連線到儀表板後端');
+  } finally { actBusy = false; }
+}
+
+// 手動切斷中，或 root-server 被拔離網路（舊狀態）時，按鈕是「恢復」
+const linkNeedsRestore = () => !!S && (S.ground_link_up === 'detached' || !!(S.linksim && S.linksim.forced_cut));
+function renderLink() {
+  const up = S && S.ground_link_up;
+  const el = document.getElementById('linkline');
+  const ls = (S && S.linksim) || {};
+  const on = ls.mode === 'orbit';
+  const scale = ls.time_scale || 1;
+  const realIn = s => scale === 1 ? fmt(s) : `真實時間約 ${fmt(s / scale)}`;
+  const t = simNowMs() / 1000;
+  const q = ls.netem_ok && ls.delay_ms != null ? `（延遲 ${esc(ls.delay_ms)} ms ±${esc(ls.jitter_ms)}・遺失 ${esc(ls.loss_pct)}%）` : '';
+  const autoTxt = !on || ls.forced_cut || ls.next_change == null ? ''
+    : ls.visible ? `<br><span class="small">自動切換中：過境中，約 ${hhmm(new Date(ls.next_change * 1000))} 切斷（${realIn(Math.max(0, ls.next_change - t))}後）</span>`
+    : `<br><span class="small">自動切換中：下次接上 ${hhmm(new Date(ls.next_change * 1000))}（${realIn(Math.max(0, ls.next_change - t))}後）</span>`;
+  el.innerHTML = (up === 'up' ? '星地鏈路（實際網路）：<b class="lk-up">連通</b>' + q +
+      (!on && satrec && !visibleAt(simDate())
+        ? '<br><span class="small">leader 衛星目前不在可見範圍；勾選「自動照過境切換」可讓網路照過境真的斷線</span>' : '')
+    : up === 'cut' && ls.forced_cut ? '星地鏈路（實際網路）：<b class="lk-down">已切斷</b>（手動，netem 遺失 100%），衛星改由leader衛星的中介 CA 繼續驗證身分'
+    : up === 'cut' ? '星地鏈路（實際網路）：<b class="lk-down">已切斷</b>（不在可見範圍，netem 遺失 100%），衛星改由leader衛星的中介 CA 繼續驗證身分'
+    : up === 'detached' ? '星地鏈路（實際網路）：<b class="lk-down">網路被拔掉（舊狀態）</b>，按「恢復星地鏈路」重新接上'
+    : '星地鏈路（實際網路）：無法判斷（找不到 root-server 容器或 ground-link 網路）') + autoTxt;
+  const btn = document.getElementById('linkbtn');
+  btn.textContent = linkNeedsRestore() ? '恢復星地鏈路' : '切斷星地鏈路';
+  btn.disabled = up == null;
+  const cb = document.getElementById('autolink');
+  if (!autoBusy && ls.mode) cb.checked = on;
+}
+// 左上角的提示（#modeline）：畫面時間不同步 > Leader 停擺／自動恢復 > 縮放版的倍數說明
+function recoveryText() {
+  const h = (S && S.head) || {}, r = h.recovery || {}, ls = (S && S.linksim) || {};
+  if (r.running) return `正在自動恢復 Leader（satctl recover-leader，${agoTxt(nowS() - r.started)}開始）……`;
+  const last = r.finished ? `上次自動恢復 ${agoTxt(nowS() - r.finished)}：${r.ok ? '成功' : '失敗'}${r.message ? '（' + esc(r.message) + '）' : ''}` : '';
+  if (!h.leader_down) return '';
+  const how = r.waiting ? esc(r.waiting)
+    : ls.mode === 'orbit' && !ls.forced_cut ? '星地鏈路可通時（下次過境）會自動執行 satctl recover-leader'
+    : '自動照過境切換關閉或手動切斷中，不會自動恢復；按「恢復星地鏈路」或手動執行 satctl recover-leader';
+  return `Leader 停擺：${how}${last ? '。' + last : ''}`;
+}
+function renderMode() {
+  syncClock(false);
+  const el = document.getElementById('modeline');
+  if (!clockInSync()) {
+    el.className = 'demo';
+    el.innerHTML = `畫面時間與鏈路模擬不同步，網路依後端模擬時間 ${hhmm(new Date(simNowMs()))} 運作` +
+      `（<a href="#" id="resync" style="color:inherit">回到現在</a>）`;
+    return;
+  }
+  const rec = recoveryText();
+  if (rec) { el.className = 'demo'; el.innerHTML = rec; return; }
+  if (CFG.scale === 1) { el.className = ''; el.innerHTML = ''; return; }
+  el.className = 'preview';
+  el.innerHTML = `縮放模擬：真實 1 秒＝模擬 ${CFG.scale} 秒。軌道、過境與憑證效期都以 ${CFG.scale} 倍速運作；` +
+    `系統本身的處理時間（mTLS、PoI 驗證、網路）仍是真實速度。`;
+}
+document.getElementById('modeline').onclick = e => {
+  if (e.target.id !== 'resync') return;
+  e.preventDefault();
+  syncClock(true);
+  renderMode();
+};
+
+// ===== 自動照過境切換：後端依軌道（模擬時間）用 tc netem 控制星地封包遺失 =====
+let autoBusy = false;
+document.getElementById('autolink').onchange = async e => {
+  const on = e.target.checked;
+  if (!on && !confirm('關閉後星地鏈路會一直保持暢通，不再模擬過境。確定要關閉？')) {
+    e.target.checked = true; return;
+  }
+  autoBusy = true;
+  try {
+    const r = await fetch('/api/linksim', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode: on ? 'orbit' : 'off'})});
+    const d = await r.json();
+    toast(d.ok ? (on ? '已開啟自動切換：星地鏈路照過境時間通或不通' : '已關閉自動切換，星地鏈路保持暢通') : '失敗：' + (d.message || ''));
+  } catch (err) {
+    toast('無法連線到儀表板後端');
+  } finally { autoBusy = false; setTimeout(load, 500); }
+};
+let linkBusy = false;
+async function setLink(up) {
+  if (linkBusy) return;
+  linkBusy = true;
+  try {
+    const r = await fetch('/api/groundlink', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({up})});
+    const d = await r.json();
+    toast(d.ok ? d.message : '失敗：' + (d.message || ''));
+    await load();
+  } catch (e) {
+    toast('無法連線到儀表板後端');
+  } finally { linkBusy = false; }
+}
+document.getElementById('linkbtn').onclick = () => {
+  if (!S || S.ground_link_up == null) return;
+  const up = linkNeedsRestore();
+  if (!up && !confirm('確定要切斷星地鏈路？\n星地封包遺失率會設成 100%（tc netem），地面與太空之間無法連線；root-server 仍留在網路上。')) return;
+  setLink(up);
+};
+const wById = id => (S && S.workloads || []).find(w => w.id === id);
+function wLabel(w) {
+  if (!w) return '?';
+  const many = (S.workloads || []).filter(x => x.service === w.service).length > 1;
+  const name = w.service === 'nestedA-agent' ? 'leader衛星' : satName(w.service);
+  return many ? `${name}${w.path.slice(w.path.lastIndexOf('/'))}` : name;
+}
+let wKey = '';
+function renderSelects() {
+  const ws = (S && S.workloads) || [];
+  const key = ws.map(w => w.id + w.revoked).join(',');
+  if (key === wKey) return;
+  wKey = key;
+  for (const [id, idx] of [['vsrc', 0], ['vdst', 1]]) {
+    const sel = document.getElementById(id), keep = sel.value;
+    sel.innerHTML = ws.map(w => `<option value="${esc(w.id)}">${esc(wLabel(w))}${w.revoked ? '（已撤銷）' : ''}</option>`).join('');
+    if (ws.some(w => w.id === keep)) sel.value = keep;
+    else if (ws[idx]) sel.value = ws[Math.min(idx, ws.length - 1)].id;
+  }
+}
+const linkText = up => up === 'up' ? '星地鏈路連線中' : up === 'cut' || up === 'detached' ? '<b class="bad-t">星地鏈路已切斷</b>' : '星地鏈路未知';
+function renderVerify() {
+  const log = (S && S.verify_log) || [];
+  document.getElementById('vlog').innerHTML = log.length ? log.slice(0, 5).map(r => `<div class="vres">
+      <div class="row" style="justify-content:space-between">
+        <span>${esc(wLabel(r.src_info))} → ${esc(wLabel(r.dst_info))}</span>
+        <b class="${r.ok ? 'ok-t' : 'bad-t'}">${r.ok ? '✓ 驗證成功' : '✗ 失敗'}</b></div>
+      <div class="small">${new Date(r.t * 1000).toLocaleTimeString()}・${linkText(r.ground_up)}</div>
+      <div class="who">${esc(r.msg)}${r.my_seq != null ? `（來源持有 root #${esc(r.my_seq)}，門檻 #${esc(r.floor)}${r.ms != null ? '，' + esc(r.ms) + ' ms' : ''}）` : ''}</div></div>`).join('')
+    : '<div class="empty">選擇兩顆衛星後按「驗證」</div>';
+}
+function renderMatrix() {
+  const m = S && S.authmatrix;
+  if (!m || !m.t) return;
+  const ids = m.ids || [];
+  let ok = 0, all = 0;
+  const head = '<tr><th></th>' + ids.map((_, j) => `<th>${j + 1}</th>`).join('') + '</tr>';
+  const rows = ids.map((sid, i) => '<tr><th class="rl">' + `${i + 1}. ${esc(wLabel(wById(sid)) || sid)}` + '</th>' +
+    ids.map(did => {
+      if (sid === did) return '<td class="self">—</td>';
+      const c = (m.cells[sid] || {})[did];
+      all++; if (c && c.ok) ok++;
+      return c ? `<td class="${c.ok ? 'ok' : 'no'}" title="${esc(c.msg)}">${c.ok ? '✓' : '✗'}</td>` : '<td>?</td>';
+    }).join('') + '</tr>').join('');
+  document.getElementById('matrix').innerHTML = `
+    <div class="small">${new Date(m.t * 1000).toLocaleTimeString()} 測試・${linkText(m.ground_up)}・
+      結果 <b class="${ok === all ? 'ok-t' : 'bad-t'}">${ok}/${all} 組成功</b></div>
+    <table class="mx">${head}${rows}</table>
+    <div class="small" style="margin-top:4px">列＝出示身分的來源，欄＝驗證的目標；滑鼠移到 ✗ 上可看原因</div>`;
+}
+function entityFor(w) {
+  return w && viewer.entities.getById(w.service === 'nestedA-agent' ? 'nestedA-agent' : w.service);
+}
+function flashLink(r) {
+  const a = entityFor(r.src_info), b = entityFor(r.dst_info);
+  if (!a || !b) return;
+  const id = 'verify-' + Date.now();
+  viewer.entities.add({
+    id, polyline: {
+      width: 4,
+      positions: new Cesium.CallbackProperty(t => {
+        const pa = a.position.getValue(t), pb = b.position.getValue(t);
+        return pa && pb ? [pa, pb] : [];
+      }, false),
+      material: new Cesium.PolylineGlowMaterialProperty({glowPower: 0.25, color: cc(r.ok ? '#97c459' : '#e24b4a')})
+    }
+  });
+  setTimeout(() => viewer.entities.removeById(id), 15000);
+}
+document.getElementById('authbtn').onclick = () => {
+  const el = document.getElementById('auth');
+  el.classList.toggle('show');
+  document.getElementById('authbtn').classList.toggle('on', el.classList.contains('show'));
+};
+document.getElementById('vgo').onclick = async e => {
+  const src = document.getElementById('vsrc').value, dst = document.getElementById('vdst').value;
+  if (!src || !dst || src === dst) { toast('請選擇兩個不同的服務'); return; }
+  const b = e.target; b.disabled = true; b.textContent = '驗證中…';
+  try {
+    const r = await fetch('/api/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({src, dst})});
+    const d = await r.json();
+    if (!d.ok) { toast(d.message || '驗證失敗'); return; }
+    if (S) { S.verify_log = [d.result, ...(S.verify_log || [])]; renderVerify(); }
+    flashLink(d.result);
+  } finally { b.disabled = false; b.textContent = '驗證'; }
+};
+document.getElementById('mgo').onclick = async e => {
+  const b = e.target; b.disabled = true; b.textContent = '驗證中…（42 組，約數秒）';
+  try {
+    const r = await fetch('/api/authmatrix', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    const d = await r.json();
+    toast(d.ok ? '全部互相驗證完成：' + d.message : (d.message || '無法執行'));
+    if (d.state) { S = d.state; render(); } else await load();
+  } finally { b.disabled = false; b.textContent = '執行'; }
+};
+document.getElementById('authclose').onclick = () => {
+  document.getElementById('auth').classList.remove('show');
+  document.getElementById('authbtn').classList.remove('on');
+};
+const HOME_VIEW = Cesium.Cartesian3.fromDegrees(121, 18, 9000000);
+function goHome() {
+  viewer.trackedEntity = undefined;
+  viewer.camera.flyTo({destination: HOME_VIEW, duration: 1.5});
+}
+viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+viewer.screenSpaceEventHandler.setInputAction(click => {
+  const picked = viewer.scene.pick(click.position);
+  const ent = Cesium.defined(picked) && picked.id instanceof Cesium.Entity ? picked.id : null;
+  const isSat = ent && (ent.id === 'nestedA-agent' || !!nodeBy(ent.id));
+  if (isSat && ent !== viewer.trackedEntity) viewer.trackedEntity = ent;
+  else if (viewer.trackedEntity) goHome();
+}, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && viewer.trackedEntity) goHome();
+});
+
+(async () => {
+  await loadConfig();
+  setupClock();
+  try { await loadTle(); } catch (e) {
+    document.getElementById('banner').innerHTML = '<div class="banner">讀取 TLE 失敗，請檢查 dashboard/fs8a.tle</div>';
+    return;
+  }
+  buildScene();
+  await load();
+  updatePass();
+  renderMode();
+  setInterval(load, 2000);
+  setInterval(tick, 1000);
+  setInterval(updatePass, 1000);
+  setInterval(renderMode, 1000);
+})();
+</script>
+</body>
+</html>

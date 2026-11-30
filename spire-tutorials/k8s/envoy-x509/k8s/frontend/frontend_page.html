@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head >
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Symbank webapp</title>
+
+    <meta name="description" content="Symbank webapp example">
+    <meta name="author" content="Scytale">
+
+    <link href="css/bootstrap.min.css" rel="stylesheet">
+    <link href="css/style.css" rel="stylesheet">
+
+	  <div class="v-toolbar__content" style="height: 56px;">
+		  <div class="v-toolbar__title headline text-uppercase">
+			  <span class="title">Scrooge McBank: </span>
+			  <span class="subtitle font-weight-light">Customer Portal</span>
+		  </div>
+		  <div class="spacer"></div>
+	  </div>
+  </head>
+  <body>
+
+    <div class="container-fluid">
+	<div class="row page-body" >
+		<div class="col-md-12">
+			<div class="jumbotron">
+				<div >
+					{{ if .Profile }}
+					<div class="flex xs12 profile-div">
+						<strong>Name:</strong> <span> {{ .Profile.Name }}</span>
+						<br/>
+						<strong>Address:</strong> {{ .Profile.Address }}
+					</div>
+					{{end}}
+					{{ if .Balance }}
+					<div class="flex xs12 balance-div">
+						<strong>Your current balance is {{ .Balance.Balance }}</strong>
+					</div>
+					{{end}}
+				</div>
+
+				{{ if .Transactions }}
+				<h2>
+					<table class="transaction-table">
+						<colgroup>
+							<col>
+							<col>
+							<col>
+						</colgroup>
+						<thead class="v-data-table-header">
+							<tr>
+								<th role="columnheader" class="text-center">
+									<span>Description</span>
+								</th>
+								<th role="columnheader" class="text-center">
+									<span>Debit</span>
+								</th>
+								<th role="columnheader" class="text-center">
+									<span>Credit</span>
+								</th>
+							</tr>
+						</thead>
+						<tbody style="background-repeat: no-repeat; padding: 0px; margin: 0px;">
+							{{range .Transactions}}
+								<tr >
+									<td>
+										<div class="layout justify-start">
+											{{ .Description }}
+										</div>
+									</td>
+									<td class="justify-end">
+										<div class="layout d-flex justify-content-end">
+											{{ if .Debit }}
+												${{ .Debit }}
+											{{end}}
+										</div>
+									</td>
+									<td class="justify-end">
+										<div class="layout d-flex justify-content-end">
+											{{ if .Credit }}
+												${{ .Credit }}
+											{{end}}
+										</div>
+									</td>
+								</tr>
+							{{end}}
+						</tbody>
+					</table>
+				</h2>
+				{{end}}
+			</div>
+		</div>
+	</div>
+</div>
+
+    <script src="js/jquery.min.js"></script>
+    <script src="js/bootstrap.min.js"></script>
+    <script src="js/scripts.js"></script>
+  </body>

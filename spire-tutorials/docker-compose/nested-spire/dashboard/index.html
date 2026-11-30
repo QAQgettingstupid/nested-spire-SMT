@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LEO 星地模擬</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Widgets/widgets.css">
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<style>
+:root{--card:rgba(14,24,43,.9);--line:#2c3e5f;--text:#e6edf7;--muted:#9fb3d1;
+--ok:#c0dd97;--ok-bg:#27500a;--warn:#fac775;--warn-bg:#633806;--bad:#f7c1c1;--bad-bg:#791f1f;--off:#d3d1c7;--off-bg:#444441}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--text);
+font-family:system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;font-size:14px;line-height:1.5}
+#globe{position:fixed;inset:0}
+.ov{position:fixed;z-index:5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(6px)}
+.tl{top:14px;left:14px;padding:12px 16px;max-width:min(560px,calc(100vw - 28px))}
+.tl h1{font-size:18px;font-weight:600;margin:0 0 4px}
+.tl #pass{font-size:13px}
+.tl #pass b{color:#fff;font-weight:600}
+.hint{font-size:12px;color:var(--muted);margin-top:4px}
+.tr{top:14px;right:14px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.tr .card{padding:6px 8px}
+.tc{top:14px;left:50%;transform:translateX(-50%);max-width:600px}
+.banner{background:var(--bad-bg);color:var(--bad);padding:10px 14px;border-radius:8px;white-space:pre-wrap}
+.side{top:108px;right:14px;width:340px;max-width:calc(100vw - 28px);max-height:calc(100vh - 270px);overflow-y:auto;padding:10px 14px 14px;display:none}
+.side.show{display:block}
+.stop{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin-bottom:6px}
+.br{right:14px;bottom:42px;padding:9px 12px;font-size:12px;max-width:min(520px,calc(100vw - 210px))}
+.legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:4px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.br .muted{color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.panel h2{font-size:17px;margin:0;font-weight:600}
+.pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;white-space:nowrap}
+.p-ok{background:var(--ok-bg);color:var(--ok)}.p-warn{background:var(--warn-bg);color:var(--warn)}
+.p-bad{background:var(--bad-bg);color:var(--bad)}.p-off{background:var(--off-bg);color:var(--off)}
+.wl{border-top:1px solid var(--line);padding:9px 0 4px}
+.wl .path{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+.wl .meta{font-size:12px;color:var(--muted);margin-top:2px}
+.wl.rev .path{text-decoration:line-through;color:var(--muted)}
+.cd{font-variant-numeric:tabular-nums}
+button{font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
+button:hover,button.on{border-color:#8fa6cc;background:#1c2d4d;color:#fff}
+.panel button:hover{border-color:var(--bad);color:var(--bad);background:transparent}
+.empty{color:var(--muted);font-size:13px;padding:6px 0}
+.muted{color:var(--muted)}
+.ev{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ev time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ev.error{color:var(--bad)}.ev.warn{color:var(--warn)}
+.evbtn{font-size:13px;padding:3px 12px}
+.badge{display:none;margin-left:6px;background:#e24b4a;color:#fff;border-radius:999px;padding:0 7px;font-size:11px}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:380px;max-width:92vw;background:rgba(14,24,43,.97);border-left:1px solid var(--line);
+transform:translateX(100%);visibility:hidden;transition:transform .25s ease,visibility 0s linear .25s;z-index:30;display:flex;flex-direction:column}
+.drawer.open{transform:translateX(0);visibility:visible;box-shadow:-8px 0 24px rgba(0,0,0,.4);transition:transform .25s ease}
+@media (prefers-reduced-motion:reduce){.drawer,.drawer.open{transition:none}}
+.dhead{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.dhead h2{font-size:16px;margin:0;font-weight:600}
+.dbody{overflow-y:auto;padding:4px 16px 16px;flex:1}
+#toast{position:fixed;bottom:60px;left:50%;transform:translateX(-50%);background:#e6edf7;color:#101c31;padding:8px 14px;border-radius:8px;display:none;max-width:360px;z-index:40}
+.linkcard{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.linkcard label{display:flex;gap:5px;align-items:center;font-size:12px;color:var(--muted);cursor:pointer}
+.lk-up{color:var(--ok)}.lk-down{color:var(--bad)}
+.auth{top:150px;left:14px;width:400px;max-width:calc(100vw - 28px);max-height:calc(100vh - 210px);overflow-y:auto;padding:10px 14px 12px;display:none}
+.auth.show{display:block}
+.auth h3{font-size:14px;margin:0;font-weight:600}
+.ar{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ar .msg{font-size:11px;color:var(--muted);word-break:break-all}
+.ok-t{color:var(--ok)}.bad-t{color:var(--bad)}
+.small{font-size:12px;color:var(--muted)}
+.vrow{display:flex;gap:6px;align-items:center;margin:8px 0}
+.vrow select{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#0e182b;color:var(--text)}
+.vres{border-top:1px solid var(--line);padding:6px 0;font-size:13px}
+.vres .who{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:var(--muted);word-break:break-all}
+.sec{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+table.mx{border-collapse:collapse;margin-top:6px;font-size:12px}
+.mx th,.mx td{border:1px solid var(--line);padding:2px 5px;text-align:center;min-width:24px}
+.mx th.rl{text-align:left;font-weight:400;white-space:nowrap}
+.mx td.ok{background:var(--ok-bg);color:var(--ok)}.mx td.no{background:var(--bad-bg);color:var(--bad)}.mx td.self{color:var(--muted)}
+@media (max-width:760px){.side{top:auto;bottom:42px;max-height:45vh}.br{display:none}}
+</style>
+</head>
+<body>
+<div id="globe"></div>
+<div class="ov tl card">
+  <h1>LEO Nested SPIRE 星地模擬</h1>
+  <div id="pass">計算過境時間中……</div>
+  <div id="linkline" style="font-size:13px;margin-top:2px">星地鏈路（實際網路）：—</div>
+  <div class="hint">點衛星看詳細資訊・雙擊放大跟隨，再雙擊或按 Esc 回到原視角</div>
+</div>
+<div class="ov tr">
+  <div class="card row">
+    <button data-speed="1">1x</button>
+    <button data-speed="60" class="on">60x</button>
+    <button data-speed="300">300x</button>
+    <button id="now">回到現在</button>
+    <button id="follow">跟隨leader衛星</button>
+  </div>
+  <div class="card linkcard">
+    <button id="linkbtn">切斷星地鏈路</button>
+    <label><input type="checkbox" id="autolink">依軌道自動切換</label>
+    <button id="authbtn">服務身分驗證</button>
+  </div>
+  <div class="card row"><span class="muted" id="updated">載入中……</span>
+    <button id="evbtn" class="evbtn">事件紀錄<span id="evbadge" class="badge"></span></button></div>
+</div>
+<div class="ov tc" id="banner"></div>
+<section class="ov auth card" id="auth">
+  <div class="stop"><span>服務之間的身分驗證</span><button id="authclose" aria-label="關閉">✕</button></div>
+  <div class="small">來源服務取得 JWT-SVID（audience＝目標的 SPIFFE ID），交給目標服務，由目標衛星上的 agent 驗證。過程不需要連到地面。</div>
+  <div class="vrow"><select id="vsrc" aria-label="來源服務"></select><span>→</span>
+    <select id="vdst" aria-label="目標服務"></select><button id="vgo">驗證</button></div>
+  <div id="vlog"></div>
+  <div class="sec"><b style="font-size:13px">全部互相驗證</b><button id="mgo">執行</button></div>
+  <div id="matrix"><div class="empty">每個服務都向其他所有服務驗證一次，列＝出示身分的來源，欄＝驗證的目標</div></div>
+</section>
+<aside class="ov side card" id="side">
+  <div class="stop"><span>衛星資訊</span><button id="sideclose" aria-label="關閉">✕</button></div>
+  <div id="panel" class="panel"></div>
+</aside>
+<div class="ov br card">
+  <div class="legend">
+    <span><span class="dot" style="background:#97c459"></span>憑證有效</span>
+    <span><span class="dot" style="background:#ef9f27"></span>連線中斷・仍有效</span>
+    <span><span class="dot" style="background:#e24b4a"></span>撤銷空窗期／封鎖</span>
+    <span><span class="dot" style="background:#888780"></span>離線／無法取得／已失效</span>
+  </div>
+  <div class="muted" id="orbitinfo"></div>
+  <div class="muted">leader 衛星在可見範圍內才畫星地連線：綠線＝網路連通，紅線＝網路已切斷；離開可見範圍 leader 轉橘色。勾選「依軌道自動切換」時，網路會跟著軌道真的切斷</div>
+</div>
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="dhead"><h2>事件紀錄</h2><button id="evclose" aria-label="關閉">✕</button></div>
+  <div id="events" class="dbody"></div>
+</aside>
+<div id="toast"></div>
+<script>
+const GS = {name: '地面站', lon: 121.0, lat: 24.78};
+const MIN_EL = 10;
+const SPACING_MIN = 2;
+const SAT_OFFSETS = [-4, -3, -2, -1, 1, 2, 3];
+const COLOR = {ok: '#97c459', warn: '#ef9f27', bad: '#e24b4a', off: '#888780', none: '#85b7eb'};
+const STATUS = {
+  valid: ['有效', 'p-ok', '到期還有 '],
+  stale: ['連線中斷・憑證仍有效', 'p-warn', '使用中的憑證還有 '],
+  revoked_window: ['已撤銷・空窗期', 'p-bad', '撤銷後仍可使用 '],
+  revoked_expired: ['已撤銷・已失效', 'p-off', ''],
+  banned: ['agent 已封鎖', 'p-bad', ''],
+  unavailable: ['無法取得', 'p-off', '']
+};
+let S = null, offset = 0, selected = null, satrec = null, tle = null;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nowS = () => Date.now() / 1000 + offset;
+const deg = Math.PI / 180;
+const observer = {longitude: GS.lon * deg, latitude: GS.lat * deg, height: 0.05};
+
+function fmt(sec) {
+  if (sec <= 0) return '0 秒';
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ' 時 ' : '') + (h || m ? m + ' 分 ' : '') + s + ' 秒';
+}
+const hhmm = d => d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+
+function ecfAt(date, lagMin) {
+  const t = new Date(date.getTime() - lagMin * 60000);
+  const pv = satellite.propagate(satrec, t);
+  if (!pv || !pv.position) return null;
+  return satellite.eciToEcf(pv.position, satellite.gstime(date));
+}
+function cart(date, lagMin) {
+  const e = ecfAt(date, lagMin);
+  return e ? new Cesium.Cartesian3(e.x * 1000, e.y * 1000, e.z * 1000) : undefined;
+}
+function elevation(date) {
+  const e = ecfAt(date, 0);
+  return e ? satellite.ecfToLookAngles(observer, e).elevation / deg : -90;
+}
+const visibleAt = date => elevation(date) >= MIN_EL;
+
+function nodeBy(svc) { return (S && S.nodes || []).find(n => n.service === svc); }
+function severity(node) {
+  if (!node) return 'none';
+  if (node.container !== 'running') return 'off';
+  if (node.banned) return 'bad';
+  const st = node.workloads.map(w => w.status);
+  if (st.some(s => s === 'banned' || s === 'revoked_window')) return 'bad';
+  if (st.some(s => s === 'stale')) return 'warn';
+  if (st.some(s => s === 'valid')) return 'ok';
+  if (st.length) return 'off';
+  return 'none';
+}
+// 星地鏈路狀態：network＝實際網路（後端回報），visible＝依軌道是否在地面站可見範圍
+function linkState(d) {
+  const net = S ? S.ground_link_up : null;
+  const vis = satrec ? visibleAt(d || simDate()) : false;
+  if (net === false) return 'cut';          // 網路被切斷
+  if (!vis) return 'away';                  // 不在可見範圍
+  return net === true ? 'up' : 'unknown';   // 在可見範圍且網路連通
+}
+function headColor() {
+  const h = (S && S.head) || {};
+  if (h['nestedA-server'] !== 'running') return COLOR.off;
+  if (!h.nested_healthy) return COLOR.bad;
+  if (!h.root_agent_attested || linkState() !== 'up') return COLOR.warn;
+  return COLOR.ok;
+}
+const cc = css => Cesium.Color.fromCssColorString(css);
+
+Cesium.Ion.defaultAccessToken = '';
+const viewer = new Cesium.Viewer('globe', {
+  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+    Cesium.TileMapServiceImageryProvider.fromUrl(Cesium.buildModuleUrl('Assets/Textures/NaturalEarthII'))),
+  baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+  navigationHelpButton: false, infoBox: false, fullscreenButton: false,
+  animation: true, timeline: true
+});
+viewer.scene.globe.enableLighting = true;
+viewer.camera.setView({destination: Cesium.Cartesian3.fromDegrees(121, 18, 9000000)});
+
+function setupClock() {
+  const now = Cesium.JulianDate.now();
+  const clock = viewer.clock;
+  clock.startTime = Cesium.JulianDate.addHours(now, -12, new Cesium.JulianDate());
+  clock.stopTime = Cesium.JulianDate.addHours(now, 24, new Cesium.JulianDate());
+  clock.currentTime = now.clone();
+  clock.clockRange = Cesium.ClockRange.UNBOUNDED;
+  clock.multiplier = 60;
+  clock.shouldAnimate = true;
+  viewer.timeline.zoomTo(clock.startTime, clock.stopTime);
+}
+const simDate = t => Cesium.JulianDate.toDate(t || viewer.clock.currentTime);
+
+function buildScene() {
+  const gsPos = Cesium.Cartesian3.fromDegrees(GS.lon, GS.lat, 0);
+  const ER = 6371, H = 560;
+  const lam = Math.acos(ER * Math.cos(MIN_EL * deg) / (ER + H)) - MIN_EL * deg;
+  const footprint = lam * ER * 1000;
+
+  viewer.entities.add({
+    id: 'gs', position: gsPos,
+    point: {pixelSize: 11, color: cc('#5dcaa5'), outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY},
+    label: {text: '地面站 root-server', font: '14px sans-serif', pixelOffset: new Cesium.Cartesian2(0, 22),
+      fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(16,28,49,0.75)')}
+  });
+  viewer.entities.add({
+    id: 'gs-area', position: gsPos,
+    ellipse: {semiMajorAxis: footprint, semiMinorAxis: footprint, height: 0,
+      material: cc('rgba(93,202,165,0.16)'), outline: true, outlineColor: cc('rgba(93,202,165,0.7)')}
+  });
+
+  viewer.entities.add({
+    id: 'orbit',
+    polyline: {
+      width: 1.2, material: cc('rgba(255,255,255,0.45)'),
+      positions: new Cesium.CallbackProperty(t => {
+        const d = simDate(t), pts = [];
+        for (let m = -50; m <= 50; m += 1) {
+          const p = cart(d, -m);
+          if (p) pts.push(p);
+        }
+        return pts;
+      }, false)
+    }
+  });
+
+  viewer.entities.add({
+    id: 'nestedA-agent',
+    position: new Cesium.CallbackProperty(t => cart(simDate(t), 0), false),
+    point: {pixelSize: 17, color: new Cesium.CallbackProperty(() => cc(headColor()), false),
+      outlineColor: cc('#cecbf6'), outlineWidth: 3, disableDepthTestDistance: Number.POSITIVE_INFINITY},
+    label: {text: 'leader衛星 (中介ＣＡ)', font: '14px sans-serif', pixelOffset: new Cesium.Cartesian2(0, -24),
+      fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(60,52,137,0.8)')}
+  });
+
+  viewer.entities.add({
+    id: 'gs-link',
+    polyline: {
+      width: 2.5,
+      show: new Cesium.CallbackProperty(t => !!S && satrec && visibleAt(simDate(t)), false),
+      positions: new Cesium.CallbackProperty(t => {
+        const p = cart(simDate(t), 0);
+        return p ? [gsPos, p] : [];
+      }, false),
+      material: new Cesium.PolylineDashMaterialProperty({
+        color: new Cesium.CallbackProperty(() => cc(S && S.ground_link_up === false ? '#e24b4a' : '#5dcaa5'), false),
+        dashLength: 14
+      })
+    }
+  });
+}
+
+let satsBuilt = '';
+function buildSats() {
+  const sats = (S.nodes || []).filter(n => n.service !== 'nestedA-agent').map(n => n.service);
+  const key = sats.join(',');
+  if (key === satsBuilt || !satrec) return;
+  for (const id of satsBuilt.split(',').filter(Boolean)) {
+    viewer.entities.removeById(id);
+    viewer.entities.removeById('lk-' + id);
+  }
+  satsBuilt = key;
+  sats.forEach((svc, i) => {
+    const lag = (SAT_OFFSETS[i] ?? (i + 1)) * SPACING_MIN;
+    const pos = t => cart(simDate(t), lag);
+    viewer.entities.add({
+      id: 'lk-' + svc,
+      polyline: {
+        width: 1.5,
+        positions: new Cesium.CallbackProperty(t => {
+          const a = cart(simDate(t), 0), b = pos(t);
+          return a && b ? [a, b] : [];
+        }, false),
+        material: new Cesium.ColorMaterialProperty(new Cesium.CallbackProperty(() => {
+          const n = nodeBy(svc);
+          if (!n || n.container !== 'running' || n.banned) return cc('rgba(136,135,128,0.5)');
+          return severity(n) === 'bad' ? cc('#e24b4a') : cc('rgba(127,168,216,0.85)');
+        }, false))
+      }
+    });
+    viewer.entities.add({
+      id: svc,
+      position: new Cesium.CallbackProperty(pos, false),
+      point: {pixelSize: 12, color: new Cesium.CallbackProperty(() => cc(COLOR[severity(nodeBy(svc))]), false),
+        outlineColor: cc('#0b1424'), outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY},
+      label: {text: svc, font: '13px sans-serif', pixelOffset: new Cesium.Cartesian2(0, -18),
+        fillColor: Cesium.Color.WHITE, disableDepthTestDistance: Number.POSITIVE_INFINITY, showBackground: true, backgroundColor: cc('rgba(16,28,49,0.7)')}
+    });
+  });
+}
+
+function closePanel() {
+  selected = null;
+  document.getElementById('side').classList.remove('show');
+}
+viewer.selectedEntityChanged.addEventListener(e => {
+  const id = e && e.id;
+  if (id === 'nestedA-agent' || (S && nodeBy(id))) { selected = id; renderPanel(); }
+  else closePanel();
+});
+document.getElementById('sideclose').onclick = () => { viewer.selectedEntity = undefined; closePanel(); };
+
+function findEdge(from, wantVisible, maxMin) {
+  let t = from.getTime();
+  const end = t + maxMin * 60000;
+  while (t < end) {
+    t += 30000;
+    if (visibleAt(new Date(t)) === wantVisible) {
+      let lo = t - 30000, hi = t;
+      while (hi - lo > 1000) {
+        const mid = (lo + hi) / 2;
+        if (visibleAt(new Date(mid)) === wantVisible) hi = mid; else lo = mid;
+      }
+      return new Date(hi);
+    }
+  }
+  return null;
+}
+let passCache = {key: 0};
+function updatePass() {
+  if (!satrec) return;
+  const d = simDate();
+  const el = elevation(d);
+  const el_ = document.getElementById('pass');
+  if (el >= MIN_EL) {
+    const los = findEdge(d, false, 30);
+    el_.innerHTML = `<b>leader衛星在地面站上空</b>　仰角 ${el.toFixed(0)}°，約 ${los ? fmt((los - d) / 1000) : '—'} 後離開（模擬時間 ${hhmm(d)}）`;
+    return;
+  }
+  if (!passCache.aos || d >= passCache.aos || d.getTime() < passCache.key) {
+    const aos = findEdge(d, true, 24 * 60);
+    const los = aos ? findEdge(aos, false, 30) : null;
+    passCache = {key: d.getTime(), aos, los};
+  }
+  const {aos, los} = passCache;
+  el_.innerHTML = aos
+    ? `<b>星地斷線中</b>　下次過境 ${hhmm(aos)}（${fmt((aos - d) / 1000)} 後），持續約 ${los ? Math.round((los - aos) / 60000) : '—'} 分鐘（模擬時間 ${hhmm(d)}）`
+    : '<b>星地斷線中</b>　24 小時內沒有過境';
+}
+
+function containerPill(st) {
+  const cls = st === 'running' ? 'p-ok' : (st === '未建立' ? 'p-off' : 'p-bad');
+  return `<span class="pill ${cls}">${esc(st || '未知')}</span>`;
+}
+function agentPill(n) {
+  if (n.banned) return '<span class="pill p-bad">agent 已封鎖</span>';
+  return n.attested ? '<span class="pill p-ok">已向 nestedA-server 認證</span>'
+                    : '<span class="pill p-off">未向 nestedA-server 認證</span>';
+}
+function okPill(ok, yes, no) { return `<span class="pill ${ok ? 'p-ok' : 'p-bad'}">${ok ? yes : no}</span>`; }
+function workloadsHtml(n) {
+  if (!n.workloads.length) return '<div class="empty">尚未有 workload 註冊項目</div>';
+  return n.workloads.map(w => {
+    const [label, cls, prefix] = STATUS[w.status] || ['未知', 'p-off', ''];
+    const revoked = w.status && w.status.startsWith('revoked');
+    return `<div class="wl ${revoked ? 'rev' : ''}">
+      <div class="row" style="justify-content:space-between">
+        <span class="path">${esc(w.path)}</span>
+        ${revoked ? '' : `<button onclick="revoke('${esc(w.id)}','${esc(w.path)}')">撤銷</button>`}
+      </div>
+      <div class="row" style="margin-top:4px"><span class="pill ${cls}">${label}</span>
+        ${prefix && w.last_expiry ? `<span class="cd meta" data-exp="${w.last_expiry}" data-prefix="${prefix}"></span>` : ''}</div>
+      <div class="meta">uid ${esc(w.uid ?? '-')} · entry ${esc(w.id)}${w.fetch_error && w.status !== 'valid' && !revoked ? ' · ' + esc(w.fetch_error) : ''}</div>
+    </div>`;
+  }).join('');
+}
+function headPanel() {
+  const h = S.head || {};
+  const up = h['nestedA-server'] === 'running';
+  const n = nodeBy('nestedA-agent');
+  const agentPart = (!n || n.container === '未建立')
+    ? '<div class="empty">leader衛星沒有啟動 nestedA-agent（選用），所以這顆衛星上沒有 workload。</div>'
+    : `<div class="row" style="justify-content:space-between">
+         <span class="muted">leader衛星上的 agent（nestedA-agent，選用）</span>
+         ${n.banned ? '' : `<button onclick="ban('nestedA-agent')">封鎖</button>`}
+       </div>
+       <div class="row" style="margin:4px 0 6px">容器 ${containerPill(n.container)} ${agentPill(n)}</div>
+       ${workloadsHtml(n)}`;
+  return `<h2>leader衛星（中介ＣＡ）</h2>
+    <div class="muted" style="font-size:12px;margin:2px 0 8px">nestedA-server 本身不是 agent：它透過同一顆衛星上的 root-agent，向地面 root-server 取得身分與中介 CA。</div>
+    <div class="row" style="margin-bottom:6px">nestedA-server ${containerPill(h['nestedA-server'])}
+      ${up ? okPill(h.nested_healthy, '中介 CA 運作中', '健康檢查失敗') : ''}</div>
+    <div class="row" style="margin-bottom:6px">root-agent ${containerPill(h['root-agent'])}
+      ${okPill(h.root_agent_attested, '已向 root-server 認證', '未向 root-server 認證')}</div>
+    <div class="row" style="margin-bottom:6px">星地鏈路 ${{
+      cut: '<span class="pill p-warn">網路已切斷・以本地中介 CA 繼續簽發</span>',
+      away: '<span class="pill p-warn">不在地面站可見範圍・以本地中介 CA 繼續簽發</span>',
+      up: '<span class="pill p-ok">連線中</span>',
+      unknown: '<span class="pill p-off">未知</span>'}[linkState()]}</div>
+    ${h.intermediate_expiry ? `<div class="meta" style="font-size:12px;color:var(--muted);margin-bottom:8px">
+      中介 CA 有效至 ${new Date(h.intermediate_expiry * 1000).toLocaleString()}，
+      <span class="cd" data-exp="${h.intermediate_expiry}" data-prefix="還有 "></span>
+      <br>斷線期間 nestedA-server 最多只能簽發到這個時間</div>` : ''}
+    <div style="border-top:1px solid var(--line);padding-top:8px">${agentPart}</div>`;
+}
+function renderPanel() {
+  const p = document.getElementById('panel');
+  if (!selected || !S) return;
+  document.getElementById('side').classList.add('show');
+  if (selected === 'nestedA-agent') { p.innerHTML = headPanel(); tick(); return; }
+  const n = nodeBy(selected);
+  if (!n) { closePanel(); return; }
+  p.innerHTML = `
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h2>${esc(n.service)}</h2>
+      ${n.banned ? '' : `<button onclick="ban('${esc(n.service)}')">封鎖衛星</button>`}
+    </div>
+    <div class="row" style="margin-bottom:6px">容器 ${containerPill(n.container)} ${agentPill(n)}</div>
+    ${workloadsHtml(n)}`;
+  tick();
+}
+function tick() {
+  document.querySelectorAll('[data-exp]').forEach(el => {
+    el.textContent = el.dataset.prefix + fmt(+el.dataset.exp - nowS());
+  });
+}
+
+function render() {
+  document.getElementById('updated').textContent = '最後更新 ' + new Date(S.now * 1000).toLocaleTimeString();
+  document.getElementById('banner').innerHTML = S.error ? `<div class="banner">${esc(S.error)}</div>` : '';
+  buildSats();
+  renderPanel();
+  renderLink();
+  renderSelects();
+  renderVerify();
+  renderMatrix();
+  document.getElementById('events').innerHTML = (S.events || []).map(e =>
+    `<div class="ev ${e.level}"><time>${new Date(e.t * 1000).toLocaleTimeString()}</time><span>${esc(e.msg)}</span></div>`
+  ).join('') || '<div class="empty">目前沒有事件</div>';
+  updateBadge();
+}
+let evSeen = 0;
+const drawer = () => document.getElementById('drawer');
+function latestEv() { return Math.max(0, ...(S && S.events || []).map(e => e.t)); }
+function updateBadge() {
+  const b = document.getElementById('evbadge');
+  if (drawer().classList.contains('open')) evSeen = latestEv();
+  const n = (S && S.events || []).filter(e => e.t > evSeen).length;
+  b.textContent = n > 99 ? '99+' : n;
+  b.style.display = n ? 'inline-block' : 'none';
+}
+function toggleDrawer(open) {
+  const d = drawer();
+  open = open ?? !d.classList.contains('open');
+  d.classList.toggle('open', open);
+  d.setAttribute('aria-hidden', !open);
+  document.getElementById('evbtn').classList.toggle('on', open);
+  updateBadge();
+}
+document.getElementById('evbtn').onclick = () => toggleDrawer();
+document.getElementById('evclose').onclick = () => toggleDrawer(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') toggleDrawer(false); });
+async function load() {
+  try {
+    const r = await fetch('/api/state');
+    S = await r.json();
+    offset = S.now - Date.now() / 1000;
+    render();
+  } catch (e) {
+    document.getElementById('updated').textContent = '無法連線到儀表板後端';
+  }
+}
+async function loadTle() {
+  const r = await fetch('/api/tle');
+  tle = await r.json();
+  satrec = satellite.twoline2satrec(tle.line1, tle.line2);
+  const yy = +tle.line1.slice(18, 20);
+  const epoch = new Date(Date.UTC(yy < 57 ? 2000 + yy : 1900 + yy, 0, 1) + (parseFloat(tle.line1.slice(20, 32)) - 1) * 86400000);
+  const ageDays = (Date.now() - epoch) / 86400000;
+  document.getElementById('orbitinfo').innerHTML =
+    `leader衛星軌道：${esc(tle.name)} 的 TLE（epoch ${epoch.toLocaleDateString()}${ageDays > 7 ? '，<b style="color:var(--warn)">已超過 7 天，建議更新</b>' : ''}）<br>` +
+    `sat-1～7：同一軌道，前後間隔 ${SPACING_MIN} 分鐘（依星系規劃推估）<br>` +
+    `可見條件：地面站仰角 ≥ ${MIN_EL}°`;
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 3500);
+}
+async function post(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const d = await r.json();
+  toast(d.ok ? '已執行' : '失敗：' + (d.message || ''));
+  setTimeout(load, 1500);
+}
+function revoke(id, path) {
+  if (confirm(`確定要撤銷 ${path}？\n會刪除它在 nestedA-server 上的註冊項目。`)) post('/api/revoke', {entry_id: id});
+}
+function ban(svc) {
+  if (confirm(`確定要封鎖 ${svc} 的 agent？\n這顆衛星將無法再取得任何憑證。`)) post('/api/ban', {service: svc});
+}
+
+function renderLink() {
+  const up = S && S.ground_link_up;
+  const el = document.getElementById('linkline');
+  el.innerHTML = up === true ? '星地鏈路（實際網路）：<b class="lk-up">連通</b>' +
+      (satrec && !visibleAt(simDate()) && !document.getElementById('autolink').checked
+        ? '<br><span class="small">leader 衛星不在可見範圍，畫面上視為失聯；勾選「依軌道自動切換」可讓網路也真的切斷</span>' : '')
+    : up === false ? '星地鏈路（實際網路）：<b class="lk-down">已切斷</b>，衛星改由leader衛星的中介 CA 繼續驗證身分'
+    : '星地鏈路（實際網路）：無法判斷（找不到 root-server 容器或 ground-link 網路）';
+  const btn = document.getElementById('linkbtn');
+  btn.textContent = up === false ? '恢復星地鏈路' : '切斷星地鏈路';
+  btn.disabled = up == null || document.getElementById('autolink').checked;
+}
+let linkBusy = false, linkLast = 0;
+async function setLink(up, auto) {
+  if (linkBusy) return;
+  linkBusy = true; linkLast = Date.now();
+  try {
+    const r = await fetch('/api/groundlink', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({up, auto: !!auto})});
+    const d = await r.json();
+    if (!d.ok) toast('失敗：' + (d.message || ''));
+    else if (S) S.ground_link_up = up;
+    renderLink();
+    setTimeout(load, 1500);
+  } finally { linkBusy = false; }
+}
+document.getElementById('linkbtn').onclick = () => {
+  if (!S || S.ground_link_up == null) return;
+  const up = !S.ground_link_up;
+  if (!up && !confirm('確定要切斷星地鏈路？\nroot-server 會從 ground-link 網路拔除，地面與太空之間無法連線。')) return;
+  setLink(up, false);
+};
+document.getElementById('autolink').onchange = renderLink;
+function autoLinkTick() {
+  if (!document.getElementById('autolink').checked || !S || S.ground_link_up == null || !satrec) return;
+  const want = visibleAt(simDate());
+  if (want !== S.ground_link_up && Date.now() - linkLast > 5000) setLink(want, true);
+}
+const wById = id => (S && S.workloads || []).find(w => w.id === id);
+function wLabel(w) {
+  if (!w) return '?';
+  const many = (S.workloads || []).filter(x => x.service === w.service).length > 1;
+  const name = w.service === 'nestedA-agent' ? 'leader衛星' : w.service;
+  return many ? `${name}${w.path.slice(w.path.lastIndexOf('/'))}` : name;
+}
+let wKey = '';
+function renderSelects() {
+  const ws = (S && S.workloads) || [];
+  const key = ws.map(w => w.id + w.revoked).join(',');
+  if (key === wKey) return;
+  wKey = key;
+  for (const [id, idx] of [['vsrc', 0], ['vdst', 1]]) {
+    const sel = document.getElementById(id), keep = sel.value;
+    sel.innerHTML = ws.map(w => `<option value="${esc(w.id)}">${esc(wLabel(w))}${w.revoked ? '（已撤銷）' : ''}</option>`).join('');
+    if (ws.some(w => w.id === keep)) sel.value = keep;
+    else if (ws[idx]) sel.value = ws[Math.min(idx, ws.length - 1)].id;
+  }
+}
+const linkText = up => up === true ? '星地鏈路連線中' : up === false ? '<b class="bad-t">星地鏈路已切斷</b>' : '星地鏈路未知';
+function renderVerify() {
+  const log = (S && S.verify_log) || [];
+  document.getElementById('vlog').innerHTML = log.length ? log.slice(0, 5).map(r => `<div class="vres">
+      <div class="row" style="justify-content:space-between">
+        <span>${esc(wLabel(r.src_info))} → ${esc(wLabel(r.dst_info))}</span>
+        <b class="${r.ok ? 'ok-t' : 'bad-t'}">${r.ok ? '✓ 驗證成功' : '✗ 失敗'}</b></div>
+      <div class="small">${new Date(r.t * 1000).toLocaleTimeString()}・${linkText(r.ground_up)}</div>
+      <div class="who">${r.ok ? '目標確認的身分：' + esc(r.seen) : esc(r.msg)}</div></div>`).join('')
+    : '<div class="empty">選擇兩個服務後按「驗證」</div>';
+}
+function renderMatrix() {
+  const m = S && S.authmatrix;
+  if (!m || !m.t) return;
+  const ids = m.ids || [];
+  let ok = 0, all = 0;
+  const head = '<tr><th></th>' + ids.map((_, j) => `<th>${j + 1}</th>`).join('') + '</tr>';
+  const rows = ids.map((sid, i) => '<tr><th class="rl">' + `${i + 1}. ${esc(wLabel(wById(sid)) || sid)}` + '</th>' +
+    ids.map(did => {
+      if (sid === did) return '<td class="self">—</td>';
+      const c = (m.cells[sid] || {})[did];
+      all++; if (c && c.ok) ok++;
+      return c ? `<td class="${c.ok ? 'ok' : 'no'}" title="${esc(c.msg)}">${c.ok ? '✓' : '✗'}</td>` : '<td>?</td>';
+    }).join('') + '</tr>').join('');
+  document.getElementById('matrix').innerHTML = `
+    <div class="small">${new Date(m.t * 1000).toLocaleTimeString()} 測試・${linkText(m.ground_up)}・
+      結果 <b class="${ok === all ? 'ok-t' : 'bad-t'}">${ok}/${all} 組成功</b></div>
+    <table class="mx">${head}${rows}</table>
+    <div class="small" style="margin-top:4px">列＝出示身分的來源，欄＝驗證的目標；滑鼠移到 ✗ 上可看原因</div>`;
+}
+function entityFor(w) {
+  return w && viewer.entities.getById(w.service === 'nestedA-agent' ? 'nestedA-agent' : w.service);
+}
+function flashLink(r) {
+  const a = entityFor(r.src_info), b = entityFor(r.dst_info);
+  if (!a || !b) return;
+  const id = 'verify-' + Date.now();
+  viewer.entities.add({
+    id, polyline: {
+      width: 4,
+      positions: new Cesium.CallbackProperty(t => {
+        const pa = a.position.getValue(t), pb = b.position.getValue(t);
+        return pa && pb ? [pa, pb] : [];
+      }, false),
+      material: new Cesium.PolylineGlowMaterialProperty({glowPower: 0.25, color: cc(r.ok ? '#97c459' : '#e24b4a')})
+    }
+  });
+  setTimeout(() => viewer.entities.removeById(id), 15000);
+}
+document.getElementById('authbtn').onclick = () => {
+  const el = document.getElementById('auth');
+  el.classList.toggle('show');
+  document.getElementById('authbtn').classList.toggle('on', el.classList.contains('show'));
+};
+document.getElementById('vgo').onclick = async e => {
+  const src = document.getElementById('vsrc').value, dst = document.getElementById('vdst').value;
+  if (!src || !dst || src === dst) { toast('請選擇兩個不同的服務'); return; }
+  const b = e.target; b.disabled = true; b.textContent = '驗證中…';
+  try {
+    const r = await fetch('/api/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({src, dst})});
+    const d = await r.json();
+    if (!d.ok) { toast(d.message || '驗證失敗'); return; }
+    if (S) { S.verify_log = [d.result, ...(S.verify_log || [])]; renderVerify(); }
+    flashLink(d.result);
+  } finally { b.disabled = false; b.textContent = '驗證'; }
+};
+document.getElementById('mgo').onclick = async e => {
+  const b = e.target; b.disabled = true; b.textContent = '驗證中…（約數秒）';
+  try {
+    const r = await fetch('/api/authmatrix', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    const d = await r.json();
+    toast(d.ok ? '全部互相驗證完成：' + d.message : (d.message || '無法執行'));
+    await load();
+  } finally { b.disabled = false; b.textContent = '執行'; }
+};
+document.getElementById('authclose').onclick = () => {
+  document.getElementById('auth').classList.remove('show');
+  document.getElementById('authbtn').classList.remove('on');
+};
+document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => {
+  viewer.clock.multiplier = +b.dataset.speed;
+  viewer.clock.shouldAnimate = true;
+  document.querySelectorAll('[data-speed]').forEach(x => x.classList.toggle('on', x === b));
+});
+document.getElementById('now').onclick = () => {
+  viewer.clock.currentTime = Cesium.JulianDate.now();
+  passCache = {key: 0};
+};
+const HOME_VIEW = Cesium.Cartesian3.fromDegrees(121, 18, 9000000);
+const followBtn = document.getElementById('follow');
+function goHome() {
+  viewer.trackedEntity = undefined;
+  viewer.camera.flyTo({destination: HOME_VIEW, duration: 1.5});
+}
+viewer.trackedEntityChanged.addEventListener(ent => {
+  followBtn.classList.toggle('on', !!ent);
+  followBtn.textContent = ent ? '回到原視角' : '跟隨leader衛星';
+});
+followBtn.onclick = () => {
+  if (viewer.trackedEntity) goHome();
+  else viewer.trackedEntity = viewer.entities.getById('nestedA-agent');
+};
+viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+viewer.screenSpaceEventHandler.setInputAction(click => {
+  const picked = viewer.scene.pick(click.position);
+  const ent = Cesium.defined(picked) && picked.id instanceof Cesium.Entity ? picked.id : null;
+  const isSat = ent && (ent.id === 'nestedA-agent' || !!nodeBy(ent.id));
+  if (isSat && ent !== viewer.trackedEntity) viewer.trackedEntity = ent;
+  else if (viewer.trackedEntity) goHome();
+}, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && viewer.trackedEntity) goHome();
+});
+
+(async () => {
+  setupClock();
+  try { await loadTle(); } catch (e) {
+    document.getElementById('banner').innerHTML = '<div class="banner">讀取 TLE 失敗，請檢查 dashboard/fs8a.tle</div>';
+    return;
+  }
+  buildScene();
+  await load();
+  updatePass();
+  setInterval(load, 3000);
+  setInterval(tick, 1000);
+  setInterval(updatePass, 1000);
+  setInterval(autoLinkTick, 1000);
+})();
+</script>
+</body>
+</html>
