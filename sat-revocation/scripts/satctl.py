@@ -25,6 +25,16 @@ socket inside the Leader container (docker exec). Data sources: the Leader's sta
 NESTED_DIR overrides the nested-spire directory (default ~/spire/...). It also
 sets the container names (<folder name>-<service>-1, e.g. NESTED_DIR=.../nested-spire_30x
 -> nested-spire_30x-smt-manager-1); COMPOSE_PROJECT_NAME overrides the prefix.
+
+Wrappers (same subcommands, any working directory; install once with
+scripts/install-satctl.sh, which links them into ~/.local/bin):
+  satctl      always nested-spire      (the real-time deployment)
+  satctl_30   always nested-spire_30x  (the x30 deployment)
+They set NESTED_DIR themselves (an exported NESTED_DIR is ignored) and
+SATCTL_EXPECT_PROFILE=real / x30. Every subcommand first writes one line to stderr:
+  deployment: <folder>, profile <PROFILE>, x<TIME_SCALE>, containers <prefix>-*
+and, when SATCTL_EXPECT_PROFILE is set and the folder's .env has another PROFILE,
+a warning (the command still runs). stdout is unchanged.
 """
 import json, os, re, subprocess, sys, time
 from datetime import datetime, timezone
@@ -499,6 +509,35 @@ def cmd_recover_leader():
         sys.exit(1)
 
 
+# ---- deployment header -------------------------------------------------------------
+
+def profile_env():
+    """<NESTED_DIR>/.env written by set-env.sh <profile> (same reading as test-revocation.py)."""
+    try:
+        with open(os.path.join(NESTED, ".env")) as f:
+            return dict(l.strip().split("=", 1) for l in f if "=" in l and not l.lstrip().startswith("#"))
+    except OSError:
+        return {}
+
+
+def deployment_header():
+    """One stderr line naming the deployment this command acts on (stdout stays unchanged),
+    plus a warning when the satctl / satctl_30 wrapper expects another profile."""
+    folder = os.path.basename(os.path.normpath(NESTED))
+    env = profile_env()
+    prof = env.get("PROFILE")
+    if prof:
+        what = f"profile {prof}, x{env.get('TIME_SCALE', '?')}"
+    else:
+        what = "profile unknown (no .env)"
+    print(f"deployment: {folder}, {what}, containers {PROJECT}-*", file=sys.stderr, flush=True)
+    expect = os.environ.get("SATCTL_EXPECT_PROFILE")
+    if expect and prof and prof != expect:
+        name = os.environ.get("SATCTL_COMMAND") or "satctl"
+        print(f"warning: {name} expects profile {expect} but {folder} is deployed with {prof}",
+              file=sys.stderr, flush=True)
+
+
 # ---- main ------------------------------------------------------------------------
 
 def main(argv):
@@ -510,6 +549,7 @@ def main(argv):
             "recover-leader": 0}
     if cmd not in need:
         die(f"unknown command {cmd!r}\n{__doc__}", 2)
+    deployment_header()
     if cmd == "matrix":
         return cmd_matrix("-v" in args)
     if len(args) < need[cmd]:

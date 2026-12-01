@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# satctl_30: satctl.py for the x30 deployment (spire-tutorials/docker-compose/nested-spire_30x),
+# from any working directory. Same subcommands as satctl.py (satctl_30 help).
+# Install once on the VM: bash sat-revocation/scripts/install-satctl.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/satctl-wrapper.sh"
+satctl_run nested-spire_30x x30 satctl_30 "$@"

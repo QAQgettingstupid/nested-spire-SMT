@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# satctl: satctl.py for the real-time deployment (spire-tutorials/docker-compose/nested-spire),
+# from any working directory. Same subcommands as satctl.py (satctl help).
+# Install once on the VM: bash sat-revocation/scripts/install-satctl.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/satctl-wrapper.sh"
+satctl_run nested-spire real satctl "$@"

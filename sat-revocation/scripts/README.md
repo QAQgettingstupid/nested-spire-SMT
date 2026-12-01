@@ -4,23 +4,36 @@
 
 ## 怎麼執行
 
-VM 的 `~/.bashrc` 已經設好別名，在任何目錄直接打 `satctl` 加上指令即可：
+有兩個指令，在任何目錄都能直接執行，子指令、參數、輸出完全相同：
+
+| 指令 | 操作的部署 |
+|---|---|
+| `satctl <指令> [參數]` | `spire-tutorials/docker-compose/nested-spire`（原速用），容器 `nested-spire-*` |
+| `satctl_30 <指令> [參數]` | `spire-tutorials/docker-compose/nested-spire_30x`（30 倍速用），容器 `nested-spire_30x-*` |
+
+例如 `satctl status`、`satctl_30 check agent1 agent3`。只打 `satctl`（或 `satctl_30`）、後面不接指令，會列出所有指令的說明。
+
+**安裝（在 VM 執行一次，重複執行也安全）**：
 
 ```bash
-satctl <指令> [參數]
+bash ~/spire/sat-revocation/scripts/install-satctl.sh
 ```
 
-例如 `satctl status`、`satctl check agent1 agent3`。只打 `satctl`、後面不接指令，會列出所有指令的說明。
+然後開新的終端機（或執行 `unalias satctl 2>/dev/null; hash -r; source ~/.bashrc`）。它會：
 
-別名的內容如下（`satctl.py` 是 Python 程式，**不需要編譯**）：
+- 在 `~/.local/bin` 建立 `satctl`、`satctl_30` 兩個 symlink，指向這個目錄的同名包裝腳本（共用 `satctl-wrapper.sh`）。用 symlink，所以 `git pull` 後立刻生效。
+- `~/.local/bin` 不在 PATH 時，在 `~/.bashrc` 加一行 `export PATH="$HOME/.local/bin:$PATH"`（只加一次）。
+- 把 `~/.bashrc` 裡舊的 `alias satctl='python3 ~/spire/sat-revocation/scripts/satctl.py'` 改成註解（它會蓋過新指令），改之前備份成 `~/.bashrc.bak-<日期時間>`。
+- 印出建立的 symlink、改了哪幾行，以及 `type satctl satctl_30` 的結果。
+- `install-satctl.sh --uninstall`：移除兩個 symlink，還原 alias 那一行（PATH 那一行保留）。
 
-```bash
-alias satctl='python3 ~/spire/sat-revocation/scripts/satctl.py'
-```
+行為說明：
 
-- 別名只在新開的終端機生效；剛加入時，已經開著的終端機要先執行 `source ~/.bashrc`。
-- 換一台機器、或 `~/.bashrc` 裡沒有這行時，把上面那行加進 `~/.bashrc` 即可；不想設別名也可以打完整路徑：`python3 ~/spire/sat-revocation/scripts/satctl.py status`。
-- 注意 `satctl` 後面直接接指令，不要再打一次 `python3 satctl.py`（否則會出現 `unknown command 'python3'`）。
+- 兩個名稱是依**資料夾**區分的，不是依 profile。profile 由 `set-env.sh real|x30` 決定；如果在 `nested-spire_30x` 部署了 `real`，`satctl_30` 仍然操作它，只會在 stderr 印出 `warning: satctl_30 expects profile x30 but nested-spire_30x is deployed with real`。
+- 每個子指令都先在 stderr 印一行 `deployment: <資料夾>, profile <PROFILE>, x<TIME_SCALE>, containers <前綴>-*`；stdout 和以前完全相同。
+- 兩個指令固定各自的資料夾，環境裡 export 的 `NESTED_DIR` 會被忽略（stderr 印 `note: ignoring NESTED_DIR=…`）。
+- 那份資料夾沒有部署時，指令會失敗，錯誤訊息裡看得到它在找的容器名稱。
+- `satctl.py` 是 Python 程式，**不需要編譯**。不經過包裝腳本，也可以直接執行 `python3 ~/spire/sat-revocation/scripts/satctl.py status`，這時用 `NESTED_DIR` 指定部署（見下面）。
 
 **使用前提**：巢狀 SPIRE 已經用 `set-env.sh <profile>` 啟動（在 `nested-spire` 目錄執行 `bash scripts/set-env.sh x30` 或 `real`）。
 
@@ -37,10 +50,10 @@ alias satctl='python3 ~/spire/sat-revocation/scripts/satctl.py'
 換版：先 `bash scripts/clean-env.sh`，再用另一個 profile 跑 `set-env.sh`（只要還有任何部署的容器存在，不論 profile、有沒有 `.env`，`set-env.sh` 都會擋下，要先 `clean-env.sh`）。
 目前執行中的版本記在 `nested-spire/.env`（`PROFILE`、`DEPLOYED_AT`、`GIT_COMMIT`），`test-revocation.py`、`check-smt.sh` 的輸出第一行會印出它。
 
-預設操作的是 `~/spire/spire-tutorials/docker-compose/nested-spire` 的環境；要操作別的部署（例如 `nested-spire_30x`），先設定 `NESTED_DIR`：
+直接執行 `satctl.py` 時，預設操作的是 `~/spire/spire-tutorials/docker-compose/nested-spire` 的環境；要操作別的部署，先設定 `NESTED_DIR`（`satctl`／`satctl_30` 已經替你設好，不需要這樣做）：
 
 ```bash
-NESTED_DIR=~/spire/spire-tutorials/docker-compose/nested-spire_30x satctl status
+NESTED_DIR=~/spire/spire-tutorials/docker-compose/nested-spire_30x python3 ~/spire/sat-revocation/scripts/satctl.py status
 ```
 
 `NESTED_DIR` 同時決定狀態檔的位置和容器名稱（`<資料夾名稱>-<服務>-1`，例如 `nested-spire_30x-smt-manager-1`），和 docker compose 的規則相同；`COMPOSE_PROJECT_NAME` 可以覆寫前綴。`test-revocation.py`、`revoke.sh` 也一樣。

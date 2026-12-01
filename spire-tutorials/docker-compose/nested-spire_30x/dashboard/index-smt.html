@@ -119,7 +119,7 @@ table.mx{border-collapse:collapse;margin-top:6px;font-size:12px}
     <select id="vdst" aria-label="目標服務"></select><button id="vgo">驗證</button></div>
   <div id="vlog"></div>
   <div class="sec"><b style="font-size:13px">全部互相驗證</b><button id="mgo">執行</button></div>
-  <div id="matrix"><div class="empty">每個服務都向其他所有服務驗證一次，列＝出示身分的來源，欄＝驗證的目標</div></div>
+  <div id="matrix"><div class="empty">每顆衛星都向其他所有衛星驗證一次<br>・列：發起連線的衛星<br>・欄：接受連線的衛星</div></div>
 </section>
 <aside class="ov side card" id="side">
   <div class="stop"><span>衛星資訊</span><button id="sideclose" aria-label="關閉">✕</button></div>
@@ -893,7 +893,7 @@ function renderMatrix() {
     <div class="small">${new Date(m.t * 1000).toLocaleTimeString()} 測試・${linkText(m.ground_up)}・
       結果 <b class="${ok === all ? 'ok-t' : 'bad-t'}">${ok}/${all} 組成功</b></div>
     <table class="mx">${head}${rows}</table>
-    <div class="small" style="margin-top:4px">列＝出示身分的來源，欄＝驗證的目標；滑鼠移到 ✗ 上可看原因</div>`;
+    <div class="small" style="margin-top:4px">・列：發起連線的衛星<br>・欄：接受連線的衛星<br>滑鼠移到 ✗ 上可看原因</div>`;
 }
 function entityFor(w) {
   return w && viewer.entities.getById(w.service === 'nestedA-agent' ? 'nestedA-agent' : w.service);
