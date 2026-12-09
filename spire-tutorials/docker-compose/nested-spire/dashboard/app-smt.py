@@ -26,8 +26,18 @@ LEO Nested SPIRE 星地模擬介面：SMT 撤銷樹版
     資料夾以執行中 smt-manager 容器的 /telemetry 掛載來源為準（和儀表板所在資料夾不同時頁面會提示）。
     成員回報的 PoI 會和 Leader 計算的 PoI 比對（smt-manager admin poi），不直接採信
   - SPIRE：nestedA-server 的 agent list（是否認證、是否被封鎖）
-  - 容器狀態：docker compose ps；Leader 是否停擺：root-agent 是否運行、是否比共用它網路的
-    nestedA-server、smt-manager 晚啟動（停擺時頁面提示用 satctl recover-leader 恢復）
+  - 容器狀態：docker compose ps；Leader 是否停擺：Leader 的網路空間由 root-agent 容器擁有，
+    看 root-agent 容器是否運行、nestedA-server／smt-manager 是否比它早啟動（留在舊網路空間）、
+    容器裡的 spire-agent 程式是否在跑（docker top；停擺時頁面提示恢復方法）
+
+過境開始時重啟 root-agent 的 spire-agent（kick）：
+  x30 的過境只有 8–16 秒，SPIRE agent 失敗後的重試間隔（最長約 4 分鐘）沒有縮放，會一直錯過過境、
+  憑證到期。所以鏈路模擬依軌道、沒有手動切斷時，在進入可見範圍的那一刻（以及按恢復、開啟模擬、
+  儀表板啟動時已在過境中）執行 docker kill -s USR1 root-agent：容器的入口程式 agent-supervisor
+  只重新啟動容器裡的 spire-agent，讓它立刻同步；容器和網路空間不動，nestedA-server、smt-manager
+  不受影響。未同步時同一次過境再試一次。結果在 /api/state 的 linksim.kick 與事件紀錄。
+  test-revocation.py 執行中、自動恢復執行中、距上次不到 30 秒、root-agent 沒有 agent-supervisor
+  （舊的部署）時不觸發。
 
 畫面上的操作全部交給撤銷程式執行：
   撤銷身分／撤銷此憑證／解除撤銷／封鎖衛星／解除封鎖
@@ -300,12 +310,39 @@ def port_hint(profile):
 
 
 LEADER_SVCS = ("root-agent", "nestedA-server", "smt-manager")
+STALE_NETNS = "舊的網路空間"   # leader_problem() 裡「留在舊的網路空間」的固定字串（recover-leader 才能修）
+ROOT_AGENT_DOWN = "spire-agent 未運行"   # leader_problem() 裡容器在、spire-agent 沒在跑的固定字串（kick 處理）
+SUPERVISOR = "/opt/sat/bin/agent-supervisor"   # root-agent 容器的入口程式（compose 的 entrypoint）
+
+
+def satctl_cmd(sub):
+    """這份部署的 satctl 指令寫法：nested-spire → satctl、nested-spire_30x → satctl_30，其他用 satctl.py＋NESTED_DIR。"""
+    name = {"nested-spire": "satctl", "nested-spire_30x": "satctl_30"}.get(PROJECT)
+    return f"{name} {sub}" if name else f"NESTED_DIR={RUN_WD or ROOT} python3 {SATCTL} {sub}"
+
+
+def spire_agent_running():
+    """root-agent 容器裡是否有 spire-agent 程式在跑（docker top）；查不到時回傳 None。
+    agent-supervisor 自己的命令列也含 spire-agent 路徑，所以只看「以 spire-agent 開頭」的程式。"""
+    rc, out, _ = run(["docker", "top", ctr("root-agent"), "-o", "args"])
+    if rc != 0:
+        return None
+    return any(l.strip().startswith("/opt/spire/bin/spire-agent") for l in out.splitlines()[1:])
+
+
+def has_supervisor():
+    """root-agent 容器的入口程式是不是 agent-supervisor（舊的部署直接跑 spire-agent）。"""
+    rc, out, _ = run(["docker", "inspect", "-f", "{{json .Config.Entrypoint}}", ctr("root-agent")])
+    return rc == 0 and SUPERVISOR in out
 
 
 def leader_problem():
-    """Leader 衛星停擺的原因（正常時回傳 None）。nestedA-server、smt-manager 共用 root-agent 的
-    網路空間：root-agent 結束時它們仍顯示 running 但已經沒有網路；root-agent 比它們晚啟動
-    （自動重啟）時，它們還留在已經不存在的舊網路空間。"""
+    """Leader 衛星停擺的原因（正常時回傳 None）。nestedA-server、smt-manager 共用 root-agent 容器的
+    網路空間：
+    - root-agent 容器結束：它們仍顯示 running 但已經沒有網路
+    - root-agent 容器比它們晚啟動（容器重啟過）：它們還留在已經不存在的舊網路空間
+    - 容器在、但裡面的 spire-agent 沒在跑（憑證過期或認證失敗後結束）：網路正常，但 nestedA-server
+      拿不到地面的中介 CA，仍算停擺；agent-supervisor 每 30 秒、儀表板每次過境開始時會再啟動它"""
     info = {}
     for svc in LEADER_SVCS:
         rc, out, _ = run(["docker", "inspect", "-f", "{{.State.Status}}|{{.State.StartedAt}}", ctr(svc)])
@@ -314,23 +351,28 @@ def leader_problem():
     if ra is None:
         return "Leader 的 root-agent 容器不存在"
     if ra[0] != "running":
-        return (f"Leader 的 root-agent 已結束（{ra[0]}；共用網路的 nestedA-server、smt-manager 也已斷網），"
-                "所有成員會 fail-closed。星地鏈路通的時候執行 satctl recover-leader 恢復")
+        return (f"Leader 的 root-agent 容器已結束（{ra[0]}；共用網路的 nestedA-server、smt-manager 也已斷網），"
+                f"所有成員會 fail-closed。星地鏈路通的時候執行 {satctl_cmd('recover-leader')} 恢復")
     for svc in ("nestedA-server", "smt-manager"):
         x = info[svc]
         if x is None or x[0] != "running":
-            return f"Leader 的 {svc} 不在運行（{x[0] if x else '不存在'}）。執行 satctl recover-leader 恢復"
+            return f"Leader 的 {svc} 不在運行（{x[0] if x else '不存在'}）。執行 {satctl_cmd('recover-leader')} 恢復"
         if (ts(x[1]) or 0) < (ts(ra[1]) or 0):
-            return (f"Leader 的 root-agent 已自動重新啟動，但 {svc} 還在舊的網路空間（沒有網路），"
-                    "所有成員會 fail-closed。執行 satctl recover-leader 恢復")
+            return (f"Leader 的 root-agent 容器重新啟動過，{svc} 還留在{STALE_NETNS}（沒有網路），"
+                    f"所有成員會 fail-closed。執行 {satctl_cmd('recover-leader')} 恢復")
+    if spire_agent_running() is False:
+        return (f"Leader 的 root-agent 容器裡 {ROOT_AGENT_DOWN}（憑證過期或認證失敗），"
+                "每 30 秒與每次過境開始時會自動再啟動")
     return None
 
 
 # ===== Leader 停擺時自動恢復（satctl recover-leader） =====
 # 星地鏈路模擬開著（orbit）、沒有手動切斷、鏈路目前可通，而且 leader_problem() 回報停擺時，在背景執行
-# satctl recover-leader：依序重啟 root-agent、nestedA-server、smt-manager 與停掉的成員。失敗後至少隔
-# RECOVER_RETRY 秒才再試（通常就是下一次過境）。LINK_SIM=off（跑測試腳本時）不自動執行，避免和
-# test-revocation.py T11 自己的 recover-leader 衝突；這時按「恢復星地鏈路」才執行。
+# satctl recover-leader：root-agent 容器不在運行就重啟它，nestedA-server、smt-manager 只有留在
+# 舊網路空間時才重啟，再處理停掉的成員。失敗後至少隔 RECOVER_RETRY 秒才再試（通常就是下一次過境）。
+# 只有容器裡的 spire-agent 沒在跑時，交給 agent-supervisor 與過境開始時的 kick，不走這裡。
+# LINK_SIM=off（跑測試腳本時）不自動執行，避免和 test-revocation.py T11 自己的 recover-leader 衝突；
+# 這時按「恢復星地鏈路」才執行。
 SATCTL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(ROOT))), "sat-revocation", "scripts", "satctl.py")
 RECOVER_RETRY = 60
 RECOVER_TIMEOUT = 420
@@ -421,6 +463,176 @@ def test_running():
     except (OSError, ValueError, TypeError, AttributeError):
         return None
     return "test-revocation.py 執行中，不自動恢復" if os.path.exists(f"/proc/{pid}") else None
+
+
+# ===== 過境開始時重啟 root-agent 的 spire-agent（kick） =====
+# x30 把過境壓縮成 8–16 秒，但 SPIRE agent 失敗後的退避（最長約 4 分鐘）、換發期的 reattest
+# （約 2 分鐘）、結束後的重新啟動都沒有縮放，每次嘗試只有約 3 秒，幾乎每次都和過境錯開。重新啟動
+# spire-agent 會讓退避歸零、啟動後立刻同步（過期時立刻重新認證），所以在進入可見範圍的那一刻
+# 對 root-agent 容器送 SIGUSR1：入口程式 agent-supervisor 只重新啟動容器裡的 spire-agent。
+# 容器（Leader 的網路空間）不重啟，nestedA-server、smt-manager 不受影響。
+KICK_MIN_GAP = 30        # 秒：兩次觸發至少間隔（真實時間）
+KICK_RETRY_AFTER = 6     # 秒：第一次重啟後這麼久仍未同步、而且過境還剩這麼久，就再重啟一次
+KICK_MAX_TRIES = 2       # 每次過境最多重啟幾次
+KICK_GRACE = 5           # 秒：過境結束後再多觀察這麼久
+KICK_LOCK = threading.Lock()
+KICK = {"running": False, "at": None, "reason": None, "tries": 0, "synced": None, "renewed": None,
+        "expires_at": None, "message": None, "ok": None, "last_trigger": 0}
+
+
+def kick_state():
+    with KICK_LOCK:
+        return {k: v for k, v in KICK.items() if k != "last_trigger"}
+
+
+def root_agent_svid():
+    """root-server 上 root-agent 的 Agent-SVID：(到期 epoch 秒, 序號)；讀不到回傳 (None, None)。
+    root-server 只有 root-agent 一個 agent；重新認證過時取到期最晚的那一筆。"""
+    rc, out, _ = run(["docker", "exec", ctr("root-server"), "/opt/spire/bin/spire-server", "agent", "list",
+                      "-output", "json"], timeout=15)
+    if rc != 0:
+        return None, None
+    try:
+        agents = json.loads(out or "{}").get("agents") or []
+    except json.JSONDecodeError:
+        return None, None
+    best = max(agents, key=lambda a: int(a.get("x509svid_expires_at") or 0), default=None)
+    if not best:
+        return None, None
+    return int(best.get("x509svid_expires_at") or 0) or None, best.get("x509svid_serial_number")
+
+
+def root_agent_healthy():
+    rc, out, _ = run(["docker", "inspect", "-f", "{{.State.Status}}", ctr("root-agent")])
+    if rc != 0 or out.strip() != "running":
+        return False
+    rc, _, _ = run(["docker", "exec", ctr("root-agent"), "/opt/spire/bin/spire-agent", "healthcheck",
+                    "-socketPath", "/opt/spire/sockets/workload_api.sock"], timeout=10)
+    return rc == 0
+
+
+def sim_to_real(t_sim):
+    """模擬時間 -> 真實時間（epoch 秒），用目前的倍率與起點。"""
+    with LINKSIM_LOCK:
+        scale, epoch = LINKSIM["time_scale"] or 1, LINKSIM["sim_epoch"]
+    if epoch is None:
+        return t_sim
+    return epoch + (t_sim - epoch) / scale
+
+
+def real_to_sim(t_real):
+    with LINKSIM_LOCK:
+        scale, epoch = LINKSIM["time_scale"] or 1, LINKSIM["sim_epoch"]
+    if epoch is None:
+        return t_real
+    return epoch + (t_real - epoch) * scale
+
+
+def pass_end_real():
+    """這次過境結束（離開可見範圍）的真實時間；目前不可見或算不出來時回傳 None。"""
+    with LINKSIM_LOCK:
+        nx, visible = LINKSIM["next"], LINKSIM["visible"]
+    if not visible or not nx or nx.get("time") is None or not nx.get("visible_now"):
+        return None
+    return sim_to_real(nx["time"])
+
+
+def kick_blocked():
+    """不觸發 kick 的原因（可以觸發時回傳 None）。"""
+    with LINKSIM_LOCK:
+        mode, forced = LINKSIM["mode"], LINKSIM["forced_cut"]
+    if mode != "orbit":
+        return "鏈路模擬關閉"
+    if forced:
+        return "手動切斷中"
+    if test_running():
+        return "test-revocation.py 執行中"
+    with RECOVER_LOCK:
+        if RECOVER["running"]:
+            return "自動恢復 Leader 執行中"
+    with KICK_LOCK:
+        if KICK["running"]:
+            return "上一次重啟還在進行"
+        if time.time() - KICK["last_trigger"] < KICK_MIN_GAP:
+            return f"距上一次觸發不到 {KICK_MIN_GAP} 秒"
+    # 舊的部署（root-agent 直接跑 spire-agent、沒有 agent-supervisor）：SIGUSR1 會讓 spire-agent
+    # 直接結束、Docker 重啟整個容器，nestedA-server、smt-manager 會留在舊網路空間，所以不觸發
+    # （要先 clean-env.sh + set-env.sh 重新部署）
+    if not has_supervisor():
+        return "root-agent 沒有 agent-supervisor（舊的部署），不重啟；請重新部署"
+    # 容器本身不在運行：交給 recover-leader
+    rc, out, _ = run(["docker", "inspect", "-f", "{{.State.Status}}", ctr("root-agent")])
+    if rc != 0 or out.strip() != "running":
+        return "root-agent 容器不在運行"
+    return None
+
+
+def maybe_kick(reason):
+    """符合條件時，在背景執行 kick_root_agent(reason)；回傳是否有開始。"""
+    if kick_blocked():
+        return False
+    with KICK_LOCK:
+        if KICK["running"]:
+            return False
+        KICK.update(running=True, last_trigger=time.time())
+    threading.Thread(target=kick_root_agent, args=(reason,), daemon=True).start()
+    return True
+
+
+def kick_root_agent(reason):
+    """過境開始時重新啟動 root-agent 容器裡的 spire-agent（docker kill -s USR1，由 agent-supervisor
+    執行），讓它立刻和 root-server 同步（同一時間只有一個，由 maybe_kick 啟動）。
+    重啟後每秒檢查，直到這次過境結束再多等 KICK_GRACE 秒：
+      已同步＝root-agent 在運行而且 healthcheck 成功；已換發＝root-server 上的到期時間變晚或序號改變。
+    第一次重啟 KICK_RETRY_AFTER 秒後仍未同步、而且過境還剩這麼久，再重啟一次（最多 KICK_MAX_TRIES 次）。"""
+    started = time.time()
+    exp0, serial0 = root_agent_svid()
+    end = pass_end_real()
+    deadline = (end if end and end > started else started + 20) + KICK_GRACE
+    tries, synced, renewed, exp = 0, False, False, exp0
+    last_try = 0.0
+    try:
+        while True:
+            now = time.time()
+            if tries == 0 or (not synced and tries < KICK_MAX_TRIES and now - last_try >= KICK_RETRY_AFTER
+                              and (end or 0) - now >= KICK_RETRY_AFTER):
+                rc, _, err = run(["docker", "kill", "-s", "USR1", ctr("root-agent")], timeout=30)
+                if rc != 0:
+                    raise RuntimeError(err.strip() or f"docker kill 結束碼 {rc}")
+                time.sleep(1)   # agent-supervisor 停掉舊的 spire-agent（最多 2 秒），避免還沒停就判成已同步
+                tries += 1
+                last_try = time.time()
+                with KICK_LOCK:
+                    KICK.update(at=started, reason=reason, tries=tries, synced=None, renewed=None,
+                                expires_at=exp0, message="重啟中", ok=None)
+                continue
+            if not synced and root_agent_healthy():
+                synced = True
+            if not renewed:
+                e, s = root_agent_svid()
+                if e and (exp0 is None or e > exp0 or (s and serial0 and s != serial0)):
+                    renewed, exp = True, e
+            if (synced and renewed) or now >= deadline:
+                break
+            time.sleep(1)
+    except Exception as ex:   # docker 呼叫失敗等：記下來，不讓執行緒默默結束
+        with KICK_LOCK:
+            KICK.update(running=False, at=started, reason=reason, tries=tries, synced=synced, renewed=renewed,
+                        expires_at=exp, message=f"重啟 root-agent 失敗：{ex}", ok=False)
+        event(f"本次過境 root-agent 未完成同步（嘗試 {tries} 次）：{ex}", "error")
+        return
+    if synced:
+        when = (f"，憑證到期 {hhmm(exp)}（模擬 {hhmm(real_to_sim(exp))}）" if exp else "")
+        msg = f"過境開始：重啟 root-agent 立即同步 → {'已換發' if renewed else '已同步'}{when}"
+        level = "info"
+    else:
+        msg = f"本次過境 root-agent 未完成同步（嘗試 {tries} 次）"
+        level = "error"
+    with KICK_LOCK:
+        KICK.update(running=False, at=started, reason=reason, tries=tries, synced=synced, renewed=renewed,
+                    expires_at=exp, message=msg, ok=synced)
+    event(msg + f"（{reason}）", level)
+    WAKE.set()
 
 
 POI_CACHE = {}   # (leaf, Leader 回應裡的 root 序號) -> Leader 計算的 PoI
@@ -897,8 +1109,12 @@ def linksim_tick():
         if mode != "off" or forced:
             linksim_csv(now, t, scale, mode, elev, rng, params, forced,
                         nerr is None and params is not None, changed)
+        # 進入可見範圍的那一刻（netem 已經換成可通）：重啟 root-agent 讓它立刻同步
+        kick = changed and visible and mode == "orbit" and not forced
     for msg, level in evs:
         event(msg, level)
+    if kick:
+        maybe_kick("進入可見範圍")
 
 
 def linksim_loop():
@@ -929,6 +1145,8 @@ def linksim_state():
                 "devices": sorted(d for d, v in LINKSIM["applied"].items() if v is not None),
                 "bridge": BRIDGE_CACHE.get("name") or DEFAULT_BRIDGE,
                 "netem_ok": LINKSIM["netem_ok"], "error": LINKSIM["error"],
+                # 最近一次過境開始時重啟 root-agent 的結果（at、reason、tries、synced、renewed、expires_at、message）
+                "kick": kick_state(),
                 "model": {"min_el": LINK_MIN_EL, "good_el": LINK_GOOD_EL, "loss_min_el": LOSS_AT_MIN_EL,
                           "loss_good_el": LOSS_AT_GOOD_EL, "base_delay_ms": BASE_DELAY_MS,
                           "loss_not_visible": LOSS_NOT_VISIBLE}}
@@ -998,6 +1216,12 @@ def workload_status(container_ok, banned, identity_revoked, tree, stale, silent)
 
 REVOKED_HOLD = 8   # 秒：剛撤銷的憑證至少顯示紅色這麼久（見 poll）
 REVOKE_SEEN = {}   # 已撤銷憑證的序號 -> 儀表板第一次看到它被撤銷的時間
+# 撤銷單張憑證後，被撤銷那張憑證剩餘效期 > RENEW_BEFORE_EXPIRY 秒時，頁面倒數
+# 「剩餘效期 − RENEW_BEFORE_EXPIRY」；之後只顯示「即將取得新憑證」，新憑證進樹後回到「有效」。
+# 20 秒＝x30 憑證（效期 40 秒：30 秒＋NotBefore 往前推的 10 秒）效期過半的時間點，
+# SPIRE agent 要過了這一刻才會換發，所以倒數一定先歸零
+RENEW_BEFORE_EXPIRY = 20   # 秒
+RENEW_GOT = {}     # 已撤銷憑證的序號 -> (新憑證登記進樹的時間, 新憑證序號)
 
 
 def poll():
@@ -1015,7 +1239,16 @@ def poll():
             auto = LINKSIM["mode"] == "orbit" and not LINKSIM["forced_cut"]
         waiting = None
         if auto and recoverable(leader_down) and link_up == "up":
-            waiting = test_running() or root_agent_wait()
+            with KICK_LOCK:
+                kicking = KICK["running"]
+            if ROOT_AGENT_DOWN in leader_down:
+                # 只有容器裡的 spire-agent 沒在跑：交給 agent-supervisor 與過境開始時的重啟（kick），
+                # 不用 recover-leader
+                waiting = "spire-agent 由過境開始時的重啟處理" if not kicking else "過境開始時正在重啟 root-agent"
+            elif kicking:
+                waiting = "過境開始時正在重啟 root-agent"
+            else:
+                waiting = test_running() or root_agent_wait()
             if not waiting:
                 recover_leader("星地鏈路可通")
         with RECOVER_LOCK:
@@ -1054,6 +1287,21 @@ def poll():
     for l in live.values():
         live_by_id.setdefault(l["spiffe_id"], []).append(l)
     agent_names = {a["id"]: s for s, a in agents.items()}
+    # 撤銷單張憑證後，同一個身分的新憑證第一次出現在樹上的時間（實際花了幾秒）
+    for x in [x for x in RENEW_GOT if x not in revoked]:
+        del RENEW_GOT[x]
+    for x, l in revoked.items():
+        seen = REVOKE_SEEN.get(x)
+        if not seen or x in RENEW_GOT or l.get("spiffe_id") in revoked_ids:
+            continue
+        newer = [(ts(n.get("registered")), n["serial"]) for n in live_by_id.get(l["spiffe_id"], [])
+                 if n["serial"] != x]
+        newer = [(t, sn) for t, sn in newer if t and t >= seen - 1]
+        if newer:
+            got, ns = min(newer)
+            RENEW_GOT[x] = (got, ns)
+            event(f"{who(l['spiffe_id'], agent_names)} 撤銷的憑證 {x[:8]}.. → {max(0, round(got - seen))} 秒後"
+                  f"取得新憑證 {ns[:8]}..")
 
     def tree_of(serial):
         if serial in live:
@@ -1081,13 +1329,21 @@ def poll():
         if tree != "live" and wid(s) in live_by_id:  # satnode 還沒回報新憑證，但樹上已經有
             cur = max(live_by_id[wid(s)], key=lambda l: l.get("registered", ""))
             serial, tree, why = cur["serial"], "live", None
-        # 剛被撤銷的憑證至少顯示 REVOKED_HOLD 秒：x30 下撤銷後 0–10 秒就會換發新憑證，
-        # 新憑證一進樹，上面就會改顯示它，紅色常常還沒畫出來（頁面每 2 秒更新）就消失
+        # 剛被撤銷的憑證至少顯示 REVOKED_HOLD 秒：x30 下撤銷後 0–15 秒就會換發新憑證，
+        # 新憑證一進樹，上面就會改顯示它，紅色常常還沒畫出來（頁面每 2 秒更新）就消失。
+        # 但同一個身分的新憑證已經進樹（RENEW_GOT）時不再保留：撤銷單張憑證後頁面只會看到
+        # 「已撤銷（xx 秒後取得新憑證）」的倒數，新憑證一到就回到「有效」
         recent = [(REVOKE_SEEN[x], x) for x, l in revoked.items()
-                  if l.get("spiffe_id") == wid(s) and now - REVOKE_SEEN.get(x, 0) < REVOKED_HOLD]
+                  if l.get("spiffe_id") == wid(s) and x not in RENEW_GOT
+                  and now - REVOKE_SEEN.get(x, 0) < REVOKED_HOLD]
         if recent:
             serial = max(recent)[1]
             tree, why = "revoked", revoked[serial].get("revoked_why") or "已撤銷"
+        # 已撤銷的憑證：倒數到幾時（eta＝到期時間 − RENEW_BEFORE_EXPIRY）
+        renew = None
+        if tree == "revoked" and wid(s) not in revoked_ids:
+            na = ts((revoked.get(serial) or {}).get("not_after"))
+            renew = {"eta": na - RENEW_BEFORE_EXPIRY if na else None}
         ll = ts(tw.get("last_leader"))
         silent = now - ll if ll else None
         stale = age_w is None or age_w > STALE_STATUS
@@ -1099,7 +1355,7 @@ def poll():
         w = {
             "id": s, "service": s, "path": f"/nestedA/{s}/workload", "spiffe_id": wid(s),
             "serial": serial, "leaf": (live.get(serial) or revoked.get(serial) or {}).get("leaf") or tw.get("leaf"),
-            "expiry": ts(tw.get("not_after")), "tree": tree, "why": why,
+            "expiry": ts(tw.get("not_after")), "tree": tree, "why": why, "renew": renew,
             "identity_revoked": wid(s) in revoked_ids,
             "root_seq": (tw.get("root") or {}).get("seq"), "floor": tw.get("revoke_floor"),
             # poi_valid 是成員自己的回報；poi_check 是和 Leader 計算的 PoI 比對的結果
@@ -1437,6 +1693,10 @@ class Handler(BaseHTTPRequestHandler):
                       else f"鏈路模擬：開始，依模擬時間（x{scale}）的衛星位置調整星地延遲與遺失率",
                       "warn" if mode == "off" else "info")
             linksim_tick()
+            with LINKSIM_LOCK:
+                visible = LINKSIM["visible"]
+            if mode == "orbit" and old == "off" and visible:
+                maybe_kick("開啟鏈路模擬時在過境中")
             WAKE.set()
             return self._json(200, {"ok": True, "linksim": linksim_state()})
 
@@ -1473,11 +1733,18 @@ class Handler(BaseHTTPRequestHandler):
                 msgs.append("已恢復星地鏈路，" + ("回到依軌道模擬" if mode != "off" else "鏈路模擬關閉中，鏈路保持暢通"))
                 if err:
                     msgs.append(err)
+                # 手動切斷期間進入可見範圍不會 kick；按恢復時若正在過境，現在重啟 root-agent
+                with LINKSIM_LOCK:
+                    visible = LINKSIM["visible"]
+                kicked = bool(was and visible and maybe_kick("按下恢復星地鏈路"))
+                if kicked:
+                    msgs.append("過境中：重啟 root-agent 讓它立即與地面同步")
                 # 使用者明確按了恢復：鏈路現在可通而 Leader 停擺時，不論模式立刻恢復一次
-                problem = leader_problem()
+                # （已經 kick 時交給它：root-agent 健康後仍留在舊網路空間才會 recover-leader）
+                problem = None if kicked else leader_problem()
                 wait = root_agent_wait(check_network=False) if recoverable(problem) else None
                 if recoverable(problem) and ground_link_state() == "up" and wait:
-                    msgs.append(f"Leader 停擺，{wait}，之後再按一次恢復或執行 satctl recover-leader")
+                    msgs.append(f"Leader 停擺，{wait}，之後再按一次恢復或執行 {satctl_cmd('recover-leader')}")
                 elif recoverable(problem) and ground_link_state() == "up":
                     if recover_leader("按下恢復星地鏈路", force=True):
                         msgs.append("Leader 停擺，正在背景執行 satctl recover-leader（約 1–2 分鐘）")
@@ -1556,6 +1823,8 @@ if __name__ == "__main__":
     print(f"星地鏈路模擬：{'依軌道（模擬時間）' if ls['mode'] == 'orbit' else '關閉'}・倍率 x{ls['time_scale']}"
           f"・sim_epoch {datetime.fromtimestamp(ls['sim_epoch']).isoformat(timespec='seconds')}（{ls['epoch_source']}）"
           f"・bridge {ground_bridge()}・netem {applied}", flush=True)
+    if ls["mode"] == "orbit" and ls["visible"] and maybe_kick("儀表板啟動時已在過境中"):
+        print("已在過境中：重啟 root-agent 讓它立即與地面同步", flush=True)
     threading.Thread(target=linksim_loop, daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
     print(f"儀表板（SMT 撤銷樹版，專案 {PROJECT}）已啟動：http://{HOST}:{PORT}"

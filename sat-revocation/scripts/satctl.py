@@ -13,11 +13,14 @@ Run on the VM host (the operator / ground side of the emulation).
                             exchange) and show both verdicts and why
   spire <agentN>            what SPIRE has issued to agentN (workload + Agent SVID) and
                             whether each is in the tree
-  recover-leader            bring the Leader satellite back after root-agent exited or
-                            restarted: restart root-agent, nestedA-server, smt-manager in
-                            that order (the last two share root-agent's network
-                            namespace), then any member agent/satnode that stopped.
-                            Needs the ground link (root-agent re-attests to root-server).
+  recover-leader            bring the Leader satellite back: restart spire-agent inside
+                            the root-agent container (agent-supervisor, container and
+                            network kept) or, if the container itself is down, restart
+                            the container; wait until it is healthy; restart
+                            nestedA-server / smt-manager only if they are on
+                            root-agent's old namespace, then any member agent/satnode
+                            that stopped. Needs the ground link (root-agent re-attests
+                            to root-server).
 
 Revocation runs on the Leader only: revoke/unrevoke go through smt-manager's admin
 socket inside the Leader container (docker exec). Data sources: the Leader's state
@@ -30,8 +33,10 @@ Wrappers (same subcommands, any working directory; install once with
 scripts/install-satctl.sh, which links them into ~/.local/bin):
   satctl      always nested-spire      (the real-time deployment)
   satctl_30   always nested-spire_30x  (the x30 deployment)
-They set NESTED_DIR themselves (an exported NESTED_DIR is ignored) and
-SATCTL_EXPECT_PROFILE=real / x30. Every subcommand first writes one line to stderr:
+They set NESTED_DIR themselves (an exported NESTED_DIR is ignored),
+SATCTL_EXPECT_PROFILE=real / x30 and SATCTL_NAME=satctl / satctl_30 (hints such
+as "recover with: ..." use that name; run directly, they show the
+NESTED_DIR=... python3 satctl.py form). Every subcommand first writes one line to stderr:
   deployment: <folder>, profile <PROFILE>, x<TIME_SCALE>, containers <prefix>-*
 and, when SATCTL_EXPECT_PROFILE is set and the folder's .env has another PROFILE,
 a warning (the command still runs). stdout is unchanged.
@@ -57,6 +62,8 @@ SERVER = f"{PROJECT}-nestedA-server-1"
 SATS = [f"agent{i}" for i in range(1, 8)]
 # the Leader satellite: root-agent owns the network namespace, the other two join it
 LEADER_SVCS = ("root-agent", "nestedA-server", "smt-manager")
+# root-agent's entrypoint: runs spire-agent inside the container, restarts it on SIGUSR1
+SUPERVISOR = "/opt/sat/bin/agent-supervisor"
 
 
 def ctr(service):
@@ -114,25 +121,74 @@ def container(c):
     return status, ts(started)
 
 
+def satctl_cmd(sub):
+    """How to run a satctl subcommand for this deployment: the wrapper's own name
+    (satctl / satctl_30, SATCTL_NAME), or satctl.py with NESTED_DIR when run directly."""
+    name = os.environ.get("SATCTL_NAME")
+    if name:
+        return f"{name} {sub}"
+    return f"NESTED_DIR={NESTED} python3 {os.path.abspath(__file__)} {sub}"
+
+
+def leader_state():
+    return {svc: container(ctr(svc)) for svc in LEADER_SVCS}
+
+
+def stale_netns(s):
+    """Leader services still attached to root-agent's previous (gone) network
+    namespace: started before the root-agent container's current start, or not running."""
+    ra = s["root-agent"]
+    out = []
+    for svc in ("nestedA-server", "smt-manager"):
+        x = s[svc]
+        if x is None or x[0] != "running" or (x[1] and ra and ra[1] and x[1] < ra[1]):
+            out.append(svc)
+    return out
+
+
+def spire_agent_running():
+    """Is a spire-agent process running inside the root-agent container (docker top)?
+    None if that cannot be read. agent-supervisor's own command line contains the
+    spire-agent path too, so only processes that START with it count."""
+    p = subprocess.run(["docker", "top", ctr("root-agent"), "-o", "args"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    return any(l.strip().startswith("/opt/spire/bin/spire-agent") for l in p.stdout.splitlines()[1:])
+
+
+def has_supervisor():
+    """root-agent's entrypoint is agent-supervisor (older deployments run spire-agent directly)."""
+    p = subprocess.run(["docker", "inspect", "-f", "{{json .Config.Entrypoint}}", ctr("root-agent")],
+                       capture_output=True, text=True)
+    return p.returncode == 0 and SUPERVISOR in p.stdout
+
+
 def leader_problem():
     """None if the Leader satellite is up, else why it is not. nestedA-server and
-    smt-manager share root-agent's network namespace: if root-agent exits, they lose
-    their network while still shown as running; if root-agent was restarted after
-    them, they are still attached to its old (gone) namespace."""
-    s = {svc: container(ctr(svc)) for svc in LEADER_SVCS}
+    smt-manager share the root-agent container's network namespace: if that
+    container exits, they lose their network while still shown as running; if it
+    was restarted after them, they are still attached to its old (gone) namespace.
+    Inside the container agent-supervisor runs spire-agent: if spire-agent exited
+    (Agent-SVID expired or attestation failed) the network is fine but nestedA-server
+    gets no intermediate CA from the ground, so the Leader is still down; it is
+    started again every 30 s and at the start of every pass (dashboard)."""
+    s = leader_state()
     ra = s["root-agent"]
     if ra is None:
         return "root-agent container does not exist"
     if ra[0] != "running":
-        return (f"root-agent is {ra[0]}: nestedA-server and smt-manager have no network, "
+        return (f"root-agent container is {ra[0]}: nestedA-server and smt-manager have no network, "
                 "members fail-closed after 30 s")
     for svc in ("nestedA-server", "smt-manager"):
         x = s[svc]
         if x is None or x[0] != "running":
             return f"{svc} is {x[0] if x else 'missing'}"
         if x[1] and ra[1] and x[1] < ra[1]:
-            return (f"root-agent restarted at {ra[1]:%H:%M:%S} UTC, after {svc} started: {svc} is still on "
-                    "root-agent's old network namespace (no network)")
+            return (f"root-agent container restarted at {ra[1]:%H:%M:%S} UTC, after {svc} started: {svc} is "
+                    "still on root-agent's old network namespace (no network)")
+    if spire_agent_running() is False:
+        return ("spire-agent is not running inside root-agent (Agent-SVID expired or attestation failed); "
+                "it is started again every 30 s and at the start of every pass")
     return None
 
 
@@ -205,7 +261,7 @@ def dec2hex(d):
 def cmd_status():
     lp = leader_problem()
     if lp:
-        print(f"LEADER DOWN: {lp}\n  recover with: satctl recover-leader (needs the ground link)\n")
+        print(f"LEADER DOWN: {lp}\n  recover with: {satctl_cmd('recover-leader')} (needs the ground link)\n")
     st = admin("state")
     r = st["root"]
     leaves = st["leaves"]
@@ -459,27 +515,42 @@ def running(c):
 
 def cmd_recover_leader():
     lp = leader_problem()
-    print(f"Leader: {lp or 'up (restarting it anyway)'}\n")
+    print(f"Leader: {lp or 'up (restarting spire-agent in root-agent anyway)'}\n")
 
-    print("1/3 restart root-agent (re-attests to root-server over the ground link)")
-    run(*COMPOSE, "restart", "root-agent")
+    print("1/2 root-agent (re-attests to root-server over the ground link)")
+    if running(ctr("root-agent")) and has_supervisor():
+        # only the spire-agent process: the container and its network namespace stay
+        print("    restart spire-agent inside the container (agent-supervisor, docker kill -s USR1)")
+        run("docker", "kill", "-s", "USR1", ctr("root-agent"))
+        time.sleep(3)   # the old spire-agent gets up to 2 s to stop
+    else:
+        # container down, or an older deployment without agent-supervisor
+        print("    restart the root-agent container")
+        run(*COMPOSE, "restart", "root-agent")
     if not wait_for(lambda: quiet("docker", "exec", ctr("root-agent"), "/opt/spire/bin/spire-agent", "healthcheck",
                                   "-socketPath", "/opt/spire/sockets/workload_api.sock"), 90):
         tail = subprocess.run(["docker", "logs", "--tail", "3", ctr("root-agent")], capture_output=True, text=True)
         die("root-agent is not healthy after 90 s. Most likely the ground link is down (no pass now, or the\n"
-            "dashboard's link simulation blocks it): it keeps retrying by itself (restart: unless-stopped);\n"
-            "run 'satctl recover-leader' again while the Leader is over the ground station.\n"
+            "dashboard's link simulation blocks it): it keeps retrying by itself;\n"
+            f"run '{satctl_cmd('recover-leader')}' again while the Leader is over the ground station.\n"
             "  root-agent log: " + " | ".join((tail.stdout + tail.stderr).strip().splitlines()[-3:])[:600])
     print("    root-agent attested and healthy")
 
-    print("2/3 restart nestedA-server (joins root-agent's new network namespace)")
-    run(*COMPOSE, "restart", "nestedA-server")
-    if not wait_for(lambda: quiet("docker", "exec", SERVER, "/opt/spire/bin/spire-server", "healthcheck"), 90):
-        die("nestedA-server is not healthy after 90 s: docker logs " + SERVER)
-    print("    nestedA-server healthy")
-
-    print("3/3 restart smt-manager (tree state is reloaded from its state file)")
-    run(*COMPOSE, "restart", "smt-manager")
+    # nestedA-server, smt-manager: only when they are on root-agent's old namespace
+    # (or not running); restarting spire-agent inside the container does not affect them
+    stale = stale_netns(leader_state())
+    print("2/2 nestedA-server, smt-manager")
+    if not stale:
+        print("    on root-agent's current network namespace: not restarted")
+    if "nestedA-server" in stale:
+        print("    restart nestedA-server (joins root-agent's current network namespace)")
+        run(*COMPOSE, "restart", "nestedA-server")
+        if not wait_for(lambda: quiet("docker", "exec", SERVER, "/opt/spire/bin/spire-server", "healthcheck"), 90):
+            die("nestedA-server is not healthy after 90 s: docker logs " + SERVER)
+        print("    nestedA-server healthy")
+    if "smt-manager" in stale:
+        print("    restart smt-manager (tree state is reloaded from its state file)")
+        run(*COMPOSE, "restart", "smt-manager")
     if not wait_for(lambda: quiet("docker", "exec", LEADER, "/opt/sat/bin/smt-manager", "admin", "state"), 60):
         die("smt-manager admin API does not answer after 60 s: docker logs " + LEADER)
     st = admin("state")
@@ -504,7 +575,8 @@ def cmd_recover_leader():
         ok = running(agent) and running(node)
         print(f"  {s}: {'restarted' if ok else 'STILL DOWN (docker logs ' + agent + ')'}")
     lp = leader_problem()
-    print(f"\nLeader: {lp or 'up'}. Members re-register within about 30 s: check with 'satctl status' / 'satctl matrix'.")
+    print(f"\nLeader: {lp or 'up'}. Members re-register within about 30 s: check with "
+          f"'{satctl_cmd('status')}' / '{satctl_cmd('matrix')}'.")
     if lp:
         sys.exit(1)
 
@@ -533,7 +605,7 @@ def deployment_header():
     print(f"deployment: {folder}, {what}, containers {PROJECT}-*", file=sys.stderr, flush=True)
     expect = os.environ.get("SATCTL_EXPECT_PROFILE")
     if expect and prof and prof != expect:
-        name = os.environ.get("SATCTL_COMMAND") or "satctl"
+        name = os.environ.get("SATCTL_NAME") or "satctl"
         print(f"warning: {name} expects profile {expect} but {folder} is deployed with {prof}",
               file=sys.stderr, flush=True)
 

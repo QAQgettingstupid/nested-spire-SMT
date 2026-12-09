@@ -59,17 +59,23 @@ services:
     image: ghcr.io/spiffe/spire-agent:1.11.2
     depends_on: ["root-server"]
     hostname: root-agent
-    # If root-agent exits (e.g. its Agent-SVID expired during a long ground
-    # outage and re-attestation failed), Docker starts it again; it re-attests
-    # (x509pop) as soon as the ground link is back. nestedA-server and
-    # smt-manager share its network namespace and stay on the old one, so
-    # they must be restarted after it: satctl recover-leader.
+    # agent-supervisor runs spire-agent inside this container and keeps the
+    # container (and so the network namespace) running:
+    # - if spire-agent exits (e.g. its Agent-SVID expired during a long ground
+    #   outage and re-attestation failed), it is started again in the same
+    #   container after 30 s; it re-attests (x509pop) once the ground link is back.
+    # - the dashboard restarts spire-agent at the start of every pass
+    #   (docker kill -s USR1) so it syncs with root-server at once.
+    # Only a restart of the whole container leaves nestedA-server and
+    # smt-manager on the old namespace: satctl recover-leader.
+    entrypoint: ["/opt/sat/bin/agent-supervisor", "/opt/spire/bin/spire-agent", "run"]
     restart: unless-stopped
     volumes:
       # Share root-agent socket to be accessed by nested servers
       - ./sharedRootSocket:/opt/spire/sockets
       - ./root/agent:/opt/spire/conf/agent
       - /var/run/:/var/run/
+      - ../../../sat-revocation/bin/agent-supervisor:/opt/sat/bin/agent-supervisor:ro
     command: ["-config", "/opt/spire/conf/agent/agent.conf"]
     networks:
       ground_link: {}

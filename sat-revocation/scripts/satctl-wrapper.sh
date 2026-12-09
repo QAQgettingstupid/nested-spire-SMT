@@ -7,8 +7,9 @@
 #   ~/.local/bin), so the repo does not have to be ~/spire
 # - always that folder: an exported NESTED_DIR is ignored (a note on stderr when it
 #   differs), COMPOSE_PROJECT_NAME is unset so the container prefix is the folder name
-# - SATCTL_EXPECT_PROFILE / SATCTL_COMMAND let satctl.py warn when the folder is
-#   deployed with another profile
+# - SATCTL_EXPECT_PROFILE / SATCTL_NAME let satctl.py warn when the folder is
+#   deployed with another profile, and print hints with this command's own name
+#   (e.g. "recover with: satctl_30 recover-leader")
 # - then exec satctl.py with the arguments unchanged (its exit code is ours)
 satctl_run() {
   local folder=$1 expect=$2 name=$3
@@ -25,6 +26,6 @@ satctl_run() {
     echo "note: ignoring NESTED_DIR=$NESTED_DIR; $name always uses $dir" >&2
   fi
   unset COMPOSE_PROJECT_NAME
-  export NESTED_DIR="$dir" SATCTL_EXPECT_PROFILE="$expect" SATCTL_COMMAND="$name"
+  export NESTED_DIR="$dir" SATCTL_EXPECT_PROFILE="$expect" SATCTL_NAME="$name"
   exec python3 "$here/satctl.py" "$@"
 }

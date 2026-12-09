@@ -28,9 +28,13 @@ Scenarios (each reports PASS/FAIL and timings):
   T10 ground outage: root-agent's Agent-SVID outlives the longest gap between
       passes; with the ground link cut the Leader still revokes/unrevokes and
       members keep verifying; root-agent syncs again after reconnect
-  T11 root-agent exits while the ground link is cut: Docker restarts it, it
-      attests again once the link is back, and satctl recover-leader brings
-      nestedA-server, smt-manager and the members back (tree kept)
+  T11 spire-agent in root-agent exits while the ground link is cut:
+      agent-supervisor starts it again inside the same container, it attests
+      again once the link is back, and the Leader recovers WITHOUT
+      recover-leader (the container, owner of the Leader's network namespace,
+      is not restarted, so nestedA-server and smt-manager keep running: same
+      StartedAt, tree kept, 7x7 accepted); satctl recover-leader still
+      completes with exit 0
 
 Workload SVID rotation drives T3-T5; the waits scale with the deployed TTL
 (experiment default 30 s, WORKLOAD_SVID_TTL=<seconds> bash scripts/set-env.sh).
@@ -66,7 +70,8 @@ def sh(*args, check=True):
 
 
 def leader_url():
-    # looked up on every call: root-agent's address changes when it restarts (T11)
+    # the Leader's network namespace (smt-manager listens there) belongs to the
+    # root-agent container; looked up on every call in case it is recreated
     return "http://%s:9090" % sh("docker", "inspect", "-f",
                                  '{{(index .NetworkSettings.Networks "%s_space_net").IPAddress}}' % PROJECT,
                                  cname("root-agent")).strip()
@@ -228,7 +233,7 @@ def wait_gone(spiffe_id, timeout=10):
 # ---- ground link (Leader <-> root-server) ------------------------------------------
 
 GROUND_NET = f"{PROJECT}_ground_link"
-ROOT_AGENT = cname("root-agent")
+ROOT_AGENT = cname("root-agent")   # owner of the Leader's network namespace (its ground_link interface)
 def _profile_env():
     try:
         with open(os.path.join(NESTED, ".env")) as f:
@@ -275,23 +280,38 @@ def ctr_state(c):
     return st, ts(started), int(n)
 
 
+def agent_pid():
+    """pid of the spire-agent process inside the root-agent container (started by
+    agent-supervisor), or None when it is not running."""
+    out = sh("docker", "top", ROOT_AGENT, "-o", "pid,args", check=False)
+    for l in out.splitlines()[1:]:
+        pid, _, args = l.strip().partition(" ")
+        if args.strip().startswith("/opt/spire/bin/spire-agent"):
+            return pid
+    return None
+
+
 def leader_down():
-    """Why the Leader satellite is down, or None (same rule as satctl recover-leader)."""
+    """Why the Leader satellite is down, or None (same rule as satctl's leader_problem):
+    root-agent container not running; nestedA-server / smt-manager not running or
+    started before it (on its old namespace); spire-agent not running inside it."""
     ra = ctr_state(ROOT_AGENT)
     if ra[0] != "running":
-        return f"root-agent {ra[0]}"
+        return f"root-agent container {ra[0]}"
     for svc in ("nestedA-server", "smt-manager"):
         x = ctr_state(cname(svc))
         if x[0] != "running":
             return f"{svc} {x[0]}"
         if x[1] < ra[1]:
             return f"{svc} on root-agent's old network namespace"
+    if agent_pid() is None:
+        return "spire-agent not running in root-agent"
     return None
 
 
 def ground(up):
     """Cut or restore the ground link (root-agent's ground_link interface). Retried:
-    root-agent may be between restarts, and a link left cut would break later runs."""
+    a link left cut would break later runs."""
     for _ in range(15):
         nets = sh("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", ROOT_AGENT, check=False)
         if (GROUND_NET in nets) == up:
@@ -334,7 +354,7 @@ def ground_outage_tests():
            f"restart policy {sh('docker', 'inspect', '-f', '{{.HostConfig.RestartPolicy.Name}}', ROOT_AGENT).strip()}")
 
     # T10b during a ground outage the group still verifies and revokes -------
-    before = ctr_state(ROOT_AGENT)
+    before, pid_before = ctr_state(ROOT_AGENT), agent_pid()
     ground(False)
     t10 = time.time()
     try:
@@ -351,7 +371,8 @@ def ground_outage_tests():
         time.sleep(max(0, t10 + GROUND_OUTAGE - time.time()))
         fails = sync_failures(t10)
         after = ctr_state(ROOT_AGENT)
-        alive = after[0] == "running" and after[2] == before[2] and leader_down() is None
+        alive = after[0] == "running" and after[2] == before[2] and agent_pid() == pid_before \
+            and leader_down() is None
     finally:
         ground(True)
     t_up = time.time()
@@ -364,37 +385,57 @@ def ground_outage_tests():
     record("T10 ground link back: root-agent syncs with root-server again", later == 0 and leader_down() is None,
            f"failed syncs from 15 s after reconnect: {later}")
 
-    # T11 root-agent exits during an outage: restarts by itself, recover-leader
-    # brings the rest of the Leader back. The exit is forced the way SPIRE ends
-    # an agent the server rejects: ban it (it exits on its next sync), evict it
-    # (so it may attest again), and keep the ground link cut while it restarts.
+    # T11 spire-agent in root-agent exits during an outage: agent-supervisor starts
+    # it again inside the same container and it attests again once the link is
+    # back; the container (owner of the Leader's network namespace) is not
+    # restarted, so the rest of the Leader keeps running and the group recovers
+    # without recover-leader. The exit is forced the way SPIRE ends an agent the
+    # server rejects: ban it (it exits on its next sync), evict it (so it may
+    # attest again), and keep the ground link cut while it restarts.
     ra = root_agent_record()
     aid = "spiffe://%s%s" % (ra["id"]["trust_domain"], ra["id"]["path"])
     st0 = api("/v1/state")
-    n0 = ctr_state(ROOT_AGENT)[2]
+    c0 = ctr_state(ROOT_AGENT)
+    p0 = agent_pid()
+    started0 = {svc: ctr_state(cname(svc))[1] for svc in ("nestedA-server", "smt-manager")}
     t11 = time.time()
     root_spire("agent", "ban", "-spiffeID", aid)
-    crashed, dtc = wait(lambda: ctr_state(ROOT_AGENT)[2] > n0 or ctr_state(ROOT_AGENT)[0] != "running", 60, 0.5)
+    crashed, dtc = wait(lambda: agent_pid() != p0, 60, 0.5)
     ground(False)
     root_spire("agent", "evict", "-spiffeID", aid, check=False)
-    time.sleep(40)  # restarts fail without the ground link; members lose the Leader (> 30 s)
+    time.sleep(40)  # restarts fail without the ground link; smt-manager stays reachable
     down = leader_down()
     r = sh("docker", "exec", "-u", "1001", cname("satnode1"), "/opt/sat/bin/satnode", "-role", "check",
            "-name", "agent1", "-peer", "agent4", check=False)
     try:
-        fail_closed = not json.loads(r).get("ok")
+        peers_ok = bool(json.loads(r).get("ok"))
     except ValueError:
-        fail_closed = True
+        peers_ok = False
     ground(True)
     t11u = time.time()
     selfstart, dts = wait(lambda: ctr_state(ROOT_AGENT)[0] == "running" and subprocess.run(
         ["docker", "exec", ROOT_AGENT, "/opt/spire/bin/spire-agent", "healthcheck", "-socketPath",
          "/opt/spire/sockets/workload_api.sock"], capture_output=True).returncode == 0, 240, 2)
     stale = leader_down()
+    c1 = ctr_state(ROOT_AGENT)
+    same_ctr = c1[1] == c0[1] and c1[2] == c0[2]
     record("T11 root-agent exited during an outage restarts by itself once the link is back", crashed and selfstart,
-           f"exited {dtc:.0f}s after the ban; while cut off: Leader {down}, members fail-closed={fail_closed}; "
-           f"healthy again {dts:.0f}s after reconnect (restarts {ctr_state(ROOT_AGENT)[2] - n0}); "
-           f"then: {stale or 'Leader up'}")
+           f"spire-agent exited {dtc:.0f}s after the ban; while cut off: Leader {down}, "
+           f"agent1->agent4 accepted={peers_ok}; healthy again {dts:.0f}s after reconnect "
+           f"(container not restarted={same_ctr}); then: {stale or 'Leader up'}")
+    # the Leader is back on its own: nestedA-server / smt-manager were never restarted
+    t11h = time.time()
+    self_ok = all(wait(lambda s=s: all_accept(s, t11h), ROUND + 60)[0] for s in SATS)
+    started1 = {svc: ctr_state(cname(svc))[1] for svc in ("nestedA-server", "smt-manager")}
+    st_h = api("/v1/state")
+    kept_h = st_h["root"]["epoch"] == st0["root"]["epoch"] and st_h["root"]["seq"] >= st0["root"]["seq"] \
+        and st_h["revoked_ids"] == st0["revoked_ids"]
+    same_start = started1 == started0
+    record("T11 Leader recovers without recover-leader",
+           self_ok and same_ctr and same_start and kept_h and leader_down() is None,
+           f"7x7 mTLS accepted={self_ok} {time.time() - t11h:.0f}s after root-agent was healthy; "
+           f"root-agent container / nestedA-server / smt-manager not restarted={same_ctr and same_start}; "
+           f"tree kept (#{st0['root']['seq']} -> #{st_h['root']['seq']})={kept_h}; Leader {leader_down() or 'up'}")
     rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "satctl.py"),
                          "recover-leader"], capture_output=True, text=True, env=dict(os.environ, NESTED_DIR=NESTED))
     t11b = time.time()
@@ -769,8 +810,9 @@ def ground_netem():
 
 
 # While the tests run, telemetry/test-revocation.running holds our pid and
-# start time: the dashboard does not auto-recover the Leader then (T10/T11 cut
-# root-agent off and run satctl recover-leader themselves). Removed on normal
+# start time: the dashboard does not auto-recover the Leader nor restart
+# root-agent at a pass then (T10/T11 cut the Leader's ground link, force
+# root-agent out and run satctl recover-leader themselves). Removed on normal
 # exit, on an exception, on Ctrl+C (atexit) and on SIGTERM/SIGHUP; a marker
 # whose pid no longer exists is ignored by the dashboard.
 RUN_MARKER = os.path.join(TELE, "test-revocation.running")

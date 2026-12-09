@@ -90,6 +90,17 @@ table.mx{border-collapse:collapse;margin-top:6px;font-size:12px}
 .btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .panel button.safe:hover{border-color:var(--ok);color:var(--ok)}
 .rv{border-top:1px solid var(--line);padding:5px 0;font-size:12px}
+/* 確認視窗：頁面自己畫，不用瀏覽器的 confirm()（Firefox 會加上「不要再讓此網站提示」的勾選框） */
+.dlg{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center}
+.dlg.show{display:flex}
+.dlgbox{width:420px;max-width:calc(100vw - 28px);padding:16px 18px 14px;background:#fff;color:#1b2333;border-color:#d0d7e2;
+box-shadow:0 8px 28px rgba(0,0,0,.35)}
+#dlgmsg{white-space:pre-wrap;font-size:14px;line-height:1.7}
+.dlgbtns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.dlgbtns button{font-size:13px;padding:5px 16px;background:#fff;color:#1b2333;border-color:#b9c3d3}
+.dlgbtns button:hover{background:#eef2f8;border-color:#8a97ad;color:#1b2333}
+.dlgbtns button.primary{background:#2f5bd3;border-color:#2f5bd3;color:#fff}
+.dlgbtns button.primary:hover{background:#2649ad;border-color:#2649ad;color:#fff}
 @media (max-width:760px){.side{top:auto;bottom:42px;max-height:45vh}.br{display:none}}
 </style>
 </head>
@@ -145,6 +156,10 @@ table.mx{border-collapse:collapse;margin-top:6px;font-size:12px}
   <div id="events" class="dbody"></div>
 </aside>
 <div id="toast"></div>
+<div id="dlg" class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgmsg">
+  <div class="dlgbox card"><div id="dlgmsg"></div>
+    <div class="dlgbtns"><button id="dlgno">取消</button><button id="dlgyes" class="primary">確定</button></div></div>
+</div>
 <script>
 const GS = {name: '地面站', lon: 121.0, lat: 24.78};
 const MIN_EL = 10;
@@ -216,8 +231,19 @@ function trustState(n) {
   const w = n.workloads[0] || {};
   if (n.banned) return {key: 'bad', label: '已封鎖（整顆衛星）', cls: 'p-bad'};
   if (w.identity_revoked) return {key: 'bad', label: '已撤銷（身分）', cls: 'p-bad'};
-  if (w.tree === 'revoked') return {key: 'bad', label: '已撤銷（僅此憑證，身分仍有效）', cls: 'p-bad'};
+  if (w.tree === 'revoked') return {key: 'bad', label: renewText(w.renew), cls: 'p-bad', renew: w.renew};
   return {key: 'ok', label: '有效', cls: 'p-ok'};
+}
+// 只撤銷單張憑證（身分仍有效）：幾秒後取得新憑證。
+// 被撤銷那張憑證剩餘效期 > 20 秒：倒數「剩餘效期 − 20 秒」（後端的 eta）；
+// 否則只顯示「即將取得新憑證」；新憑證一到，標籤就回到「有效」
+function renewText(r) {
+  // 左邊欄名已經是「憑證」，紅框裡只寫「已撤銷（…）」
+  if (r && r.eta) {
+    const left = Math.ceil(r.eta - nowS());
+    return left > 0 ? `已撤銷（${fmt(left)}後取得新憑證）` : '已撤銷（即將取得新憑證）';
+  }
+  return '已撤銷（等待新憑證）';
 }
 // 連線狀態（現在聯不聯絡得到）：ok／isolated／offline
 function connState(n) {
@@ -530,8 +556,8 @@ function treePill(t, why) {
 function poiHtml(w) {
   if (w.poi_check === 'diff') return '<span class="bad-t">與 Leader 不符</span>';
   if (w.poi_check === 'absent') return '<span class="bad-t">無效（Leader 的樹上沒有這個憑證）</span>';
-  if (w.poi_check === 'same') return '<span class="ok-t">有效（與 Leader 相同）</span>';
-  return (w.poi_valid ? '<span class="ok-t">有效</span>' : '<span class="bad-t">無效</span>')
+  if (w.poi_check === 'same') return '<span class="pill p-ok">有效</span> <span style="color:#fff">（與 Leader 相同）</span>';
+  return (w.poi_valid ? '<span class="pill p-ok">有效</span>' : '<span class="bad-t">無效</span>')
     + ' <span class="muted">（成員自己的回報，不在 Leader 目前的 root 上，無法比對）</span>';
 }
 function workloadsHtml(n) {
@@ -550,7 +576,8 @@ function workloadsHtml(n) {
       <div class="muted" style="font-size:12px">workload 憑證（X.509-SVID）</div>
       <div class="path">${esc(w.spiffe_id)}</div>
       <div class="kv" style="margin-top:6px">
-        <span>憑證</span><span><span class="pill ${trust.cls}">${trust.label}</span>
+        <span>憑證</span><span><span class="pill ${trust.cls}"${trust.renew && trust.renew.eta
+          ? ` data-renew-eta="${trust.renew.eta}"` : ''}>${trust.label}</span>
           ${prefix && w.expiry ? `<span class="cd meta" data-exp="${w.expiry}" data-prefix="${prefix}"></span>` : ''}</span>
         <span>連線</span><span><span class="pill ${conn.cls}">${conn.label}</span></span>
       </div>
@@ -559,7 +586,6 @@ function workloadsHtml(n) {
         <span>撤銷樹</span><span>${treePill(w.tree, w.why)}${w.why ? ' <span class="muted">' + esc(w.why) + '</span>' : ''}</span>
         <span>root 版本</span><span>#${esc(w.root_seq ?? '-')}（撤銷門檻 #${esc(w.floor ?? '-')}）${S.tree && w.root_seq != null && w.root_seq < S.tree.seq ? ' <span class="pill p-warn">落後</span>' : ''}</span>
         <span>自己的 PoI</span><span>${poiHtml(w)}</span>
-        <span>satnode 回報</span><span>${agoTxt(w.data_age)}${w.leader_silence != null ? '・Leader 訊息 ' + agoTxt(w.leader_silence) : ''}</span>
       </div>
       ${w.note ? `<div class="meta">${esc(w.note)}</div>` : ''}
       <div class="btns">${btns.join('')}</div>
@@ -574,15 +600,7 @@ function agentSvidHtml(n) {
     <div class="kv">
       <span>序號</span><span class="mono">${short(a.serial, 16)}</span>
       <span>撤銷樹</span><span>${treePill(a.tree, a.why)}${a.why ? ' <span class="muted">' + esc(a.why) + '</span>' : ''}</span>
-      ${a.expiry ? `<span>效期</span><span class="cd" data-exp="${a.expiry}" data-prefix="還有 "></span>` : ''}
     </div></div>`;
-}
-function matrixRow(n) {
-  const cells = Object.entries(n.mtls || {}).sort();
-  if (!cells.length) return '';
-  return `<div class="wl"><div class="muted" style="font-size:12px">最近一輪 mTLS（每 20 秒，由 ${esc(satName(n.service))} 發起）</div>
-    <div class="row" style="margin-top:4px">${cells.map(([p, r]) =>
-      `<span class="pill ${r.ok ? 'p-ok' : 'p-bad'}" title="${esc(r.reason)}">${esc(satName(p))} ${r.ok ? '✓' : '✗'}</span>`).join('')}</div></div>`;
 }
 // 部署版本（.env 的 PROFILE、TIME_SCALE、commit）：放在 leader 衛星側邊面板的一行文字
 function profileText() {
@@ -647,13 +665,16 @@ function renderPanel() {
     </div>
     <div class="row" style="margin-bottom:6px">agent ${containerPill(n.container)} satnode ${containerPill(n.satnode)} ${agentPill(n)}</div>
     ${workloadsHtml(n)}
-    ${agentSvidHtml(n)}
-    ${matrixRow(n)}`;
+    ${agentSvidHtml(n)}`;
   tick();
 }
 function tick() {
   document.querySelectorAll('[data-exp]').forEach(el => {
     el.textContent = el.dataset.prefix + fmt(+el.dataset.exp - nowS());
+  });
+  // 撤銷單張憑證後的倒數，每秒更新（新憑證到了以後頁面下一次更新就回到「有效」）
+  document.querySelectorAll('[data-renew-eta]').forEach(el => {
+    el.textContent = renewText({eta: +el.dataset.renewEta});
   });
 }
 
@@ -716,23 +737,40 @@ function toast(msg) {
   t.textContent = msg; t.style.display = 'block';
   clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 3500);
 }
-// 下一次換發的時間：SPIRE 把 NotBefore 往前 10 秒、在效期過半時換發，
-// 所以約在發出後 (TTL + 10) / 2 − 10 秒（x30 的 30 秒約 10 秒、real 的 900 秒約 7 分半）
-function rotateText() {
-  const ttl = S && S.profile && S.profile.workload_svid_ttl;
-  return ttl ? `下次換發（約 ${fmt(Math.max(1, (ttl + 10) / 2 - 10))}內）` : '下次換發';
-}
 // 撤銷操作：全部由後端交給 Leader 上的撤銷程式（smt-manager 管理介面）執行
 const ACT_CONFIRM = {
-  'revoke': s => `確定要撤銷 ${s} 的 workload 身分？\n\n・它目前的憑證立刻從撤銷樹移除，所有衛星會拒絕它\n・SPIRE 的註冊項目同時移除，不再簽發新憑證\n・之後可以按「解除撤銷」恢復`,
-  'revoke-cert': s => `確定只撤銷 ${s} 目前這一張憑證？\n\n・這張憑證立刻從撤銷樹移除\n・身分仍有效，${rotateText()}的新憑證會被接受`,
+  'revoke': s => `確定要撤銷此身分？\n\n・leader衛星不再為此身份簽發新憑證\n・之後可以按「解除撤銷」恢復`,
+  'revoke-cert': s => `確定撤銷這張憑證？\n\n・憑證將從撤銷樹中移除`,
   'unrevoke': s => `解除 ${s} 的身分撤銷？\n\nSPIRE 會重建註冊項目，幾秒內換發新憑證並重新進入撤銷樹。`,
   'ban': s => `確定要封鎖衛星 ${s}？\n\n・它的 Agent-SVID 和 workload 憑證都會從撤銷樹撤銷\n・SPIRE 同時封鎖這個 agent，agent 程序會停止`,
   'unban': s => `解除 ${s} 的封鎖？\n\n會在 SPIRE 解除封鎖並重新啟動這顆衛星的容器（約 10–20 秒），重新認證後恢復。`
 };
+// 頁面自己的確認視窗（取代瀏覽器的 confirm()）：按「確定」或 Enter 回傳 true，「取消」、Esc、點外面回傳 false
+function askConfirm(text) {
+  const dlg = document.getElementById('dlg'), yes = document.getElementById('dlgyes'), no = document.getElementById('dlgno');
+  document.getElementById('dlgmsg').textContent = text;
+  dlg.classList.add('show');
+  yes.focus();
+  return new Promise(resolve => {
+    const done = ok => {
+      dlg.classList.remove('show');
+      yes.onclick = no.onclick = dlg.onclick = null;
+      document.removeEventListener('keydown', key, true);
+      resolve(ok);
+    };
+    const key = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done(document.activeElement !== no); }
+    };
+    yes.onclick = () => done(true);
+    no.onclick = () => done(false);
+    dlg.onclick = e => { if (e.target === dlg) done(false); };
+    document.addEventListener('keydown', key, true);
+  });
+}
 let actBusy = false;
 async function act(action, sat) {
-  if (actBusy || !confirm(ACT_CONFIRM[action](sat))) return;
+  if (actBusy || !(await askConfirm(ACT_CONFIRM[action](sat)))) return;
   actBusy = true;
   toast('執行中……');
   try {
@@ -747,6 +785,15 @@ async function act(action, sat) {
   } finally { actBusy = false; }
 }
 
+// 過境開始時重啟 root-agent（kick）的最近一次結果：時間、已同步／已換發、憑證到期（真實時間）；失敗用警告色
+function kickText(k) {
+  if (!k || !k.at) return '';
+  const at = hhmm(new Date(k.at * 1000));
+  const exp = k.expires_at ? `，憑證到期 ${hhmm(new Date(k.expires_at * 1000))}` : '';
+  if (k.running) return `<br><span class="small">過境開始：正在重啟 root-agent 讓它與地面同步（${at}）</span>`;
+  if (k.ok) return `<br><span class="small">上次過境：${k.renewed ? '已換發' : '已同步'}（${at}）${exp}</span>`;
+  return `<br><span class="small" style="color:var(--warn)">上次過境：root-agent 未完成同步（${at}，嘗試 ${esc(k.tries)} 次）${exp}</span>`;
+}
 // 手動切斷中，或 root-server 被拔離網路（舊狀態）時，按鈕是「恢復」
 const linkNeedsRestore = () => !!S && (S.ground_link_up === 'detached' || !!(S.linksim && S.linksim.forced_cut));
 function renderLink() {
@@ -767,7 +814,7 @@ function renderLink() {
     : up === 'cut' && ls.forced_cut ? '星地鏈路（實際網路）：<b class="lk-down">已切斷</b>（手動，netem 遺失 100%），衛星改由leader衛星的中介 CA 繼續驗證身分'
     : up === 'cut' ? '星地鏈路（實際網路）：<b class="lk-down">已切斷</b>（不在可見範圍，netem 遺失 100%），衛星改由leader衛星的中介 CA 繼續驗證身分'
     : up === 'detached' ? '星地鏈路（實際網路）：<b class="lk-down">網路被拔掉（舊狀態）</b>，按「恢復星地鏈路」重新接上'
-    : '星地鏈路（實際網路）：無法判斷（找不到 root-server 容器或 ground-link 網路）') + autoTxt;
+    : '星地鏈路（實際網路）：無法判斷（找不到 root-server 容器或 ground-link 網路）') + autoTxt + kickText(ls.kick);
   const btn = document.getElementById('linkbtn');
   btn.textContent = linkNeedsRestore() ? '恢復星地鏈路' : '切斷星地鏈路';
   btn.disabled = up == null;
@@ -812,7 +859,7 @@ document.getElementById('modeline').onclick = e => {
 let autoBusy = false;
 document.getElementById('autolink').onchange = async e => {
   const on = e.target.checked;
-  if (!on && !confirm('關閉後星地鏈路會一直保持暢通，不再模擬過境。確定要關閉？')) {
+  if (!on && !(await askConfirm('關閉後星地鏈路會一直保持暢通，不再模擬過境。確定要關閉？'))) {
     e.target.checked = true; return;
   }
   autoBusy = true;
@@ -839,10 +886,10 @@ async function setLink(up) {
     toast('無法連線到儀表板後端');
   } finally { linkBusy = false; }
 }
-document.getElementById('linkbtn').onclick = () => {
+document.getElementById('linkbtn').onclick = async () => {
   if (!S || S.ground_link_up == null) return;
   const up = linkNeedsRestore();
-  if (!up && !confirm('確定要切斷星地鏈路？\n星地封包遺失率會設成 100%（tc netem），地面與太空之間無法連線；root-server 仍留在網路上。')) return;
+  if (!up && !(await askConfirm('確定要切斷星地鏈路？\n星地封包遺失率會設成 100%（tc netem），地面與太空之間無法連線；root-server 仍留在網路上。'))) return;
   setLink(up);
 };
 const wById = id => (S && S.workloads || []).find(w => w.id === id);

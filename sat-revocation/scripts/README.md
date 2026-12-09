@@ -69,7 +69,7 @@ NESTED_DIR=~/spire/spire-tutorials/docker-compose/nested-spire_30x python3 ~/spi
 | `revoke <agentN>` | 撤銷 agentN 的 workload **身分** | **是** |
 | `revoke-cert <agentN>` | 只撤銷 agentN **目前這一張** workload 憑證 | **是** |
 | `unrevoke <agentN>` | 解除 agentN 的身分撤銷 | **是** |
-| `recover-leader` | Leader 停擺（root-agent 結束或自動重啟過）後恢復整顆 Leader 與成員 | **是**（重啟容器） |
+| `recover-leader` | Leader 停擺後恢復：重啟 root-agent 的 spire-agent（容器不在運行才重啟容器），留在舊網路空間時才重啟 nestedA-server／smt-manager，再處理停掉的成員 | **是**（重啟程式／容器） |
 
 `<agentN>` 是 `agent1` 到 `agent7`。
 
@@ -89,7 +89,7 @@ satctl status
 
 顯示內容：
 
-- **Leader 停擺時**，最上面先顯示 `LEADER DOWN: 原因`，並提示用 `satctl recover-leader` 恢復（見下方「Leader 停擺與恢復」）
+- **Leader 停擺時**，最上面先顯示 `LEADER DOWN: 原因`，並提示恢復指令（用 `satctl_30` 時是 `satctl_30 recover-leader`，見下方「Leader 停擺與恢復」）
 - **Leader 這一段**
   - epoch、目前的更新序號（update #）、root、最近一次撤銷的序號
   - 樹上有多少葉節點（Agent-SVID 幾個、workload SVID 幾個）、還沒過期的已撤銷憑證數
@@ -242,8 +242,23 @@ smt-manager 把撤銷樹、已撤銷的憑證與身分、為了解除撤銷而�
 
 ## Leader 停擺與恢復：`recover-leader`
 
-Leader 衛星上的 nestedA-server、smt-manager 和 root-agent 共用同一個網路空間（root-agent 是擁有者）。
-所以 root-agent 一結束，另外兩個雖然還顯示 running，其實已經沒有網路，成員 30 秒後全部 fail-closed。
+Leader 衛星上的 nestedA-server、smt-manager 共用 root-agent 容器的網路空間（網路仍是 ground_link 與 space_net 兩個）。
+root-agent 容器的入口程式是 `agent-supervisor`（`sat-revocation/cmd/agent-supervisor`），它在容器裡執行 spire-agent：
+**spire-agent 結束時只在容器裡重新啟動（30 秒後），容器不重啟**，所以另外兩個不會失去網路，成員仍連得到
+smt-manager，撤銷、互驗照常。不過 spire-agent 沒在跑時，nestedA-server 拿不到地面的中介 CA，仍算 Leader 停擺。
+
+`status` 顯示的 `LEADER DOWN` 原因有這幾種：
+
+| 原因 | 會怎樣 | 怎麼恢復 |
+|---|---|---|
+| root-agent 容器結束 | nestedA-server、smt-manager 沒有網路，成員 30 秒後 fail-closed | `recover-leader` |
+| nestedA-server／smt-manager 比 root-agent 容器早啟動（容器重啟過） | 它們留在舊的網路空間，沒有網路 | `recover-leader`（只重啟這兩個） |
+| 容器裡的 spire-agent 沒在跑（憑證過期或認證失敗） | 群組照常運作，但中介 CA 無法換發 | 自動：`agent-supervisor` 每 30 秒、儀表板每次過境開始時再啟動它；也可以 `recover-leader` |
+
+提示文字會用你執行的指令名稱，例如用 `satctl_30` 時寫 `recover with: satctl_30 recover-leader`；直接執行
+`satctl.py` 時寫 `NESTED_DIR=… python3 …/satctl.py recover-leader`。
+
+**2026-12-08 之前部署的系統沒有 `agent-supervisor`**，儀表板不會對它做過境開始時的重啟；要重新部署（`clean-env.sh` 後 `set-env.sh <profile>`）。
 
 - 憑證效期由部署的 profile 決定（見本文件開頭的表格；`x30` 是設計值**等比例縮小 30 倍**），輪換時機用 SPIRE 本身的規則。
   以下的分鐘數以 `x30` 為例（`real` 乘以 30）：
@@ -265,17 +280,22 @@ Leader 衛星上的 nestedA-server、smt-manager 和 root-agent 共用同一個�
 - 對斷線的容忍度：情境 1（24 分鐘）任何時刻開始都撐得過；情境 2（48 分鐘）剛好等於半個效期，
   若斷線正好在換發前開始，鏈路恢復時憑證也正好到期；情境 3（120 分鐘）一定超過中介 CA 效期。
 - smt-manager 每 10 秒從 nestedA-server 更新信任根（`bundle show`），根 CA 輪換後串到新根的憑證才能登記。
-- root-agent 設了 `restart: unless-stopped`：如果它還是結束了，Docker 會自動重新啟動它，
-  星地鏈路恢復後它會重新認證（x509pop）。
-- 但 nestedA-server、smt-manager 仍掛在已經不存在的舊網路空間，必須依序重啟。`status` 和儀表板會顯示原因：
+- spire-agent 結束時，`agent-supervisor` 30 秒後在同一個容器裡重新啟動它，星地鏈路恢復後它會重新認證（x509pop）。
+  nestedA-server、smt-manager 不受影響，不需要 `recover-leader`。容器本身仍設 `restart: unless-stopped`。
+- **過境開始時重啟 spire-agent**（儀表板開著、鏈路模擬依軌道時）：x30 的過境只有 8–16 秒，而 SPIRE agent 失敗後的
+  重試間隔（最長約 4 分鐘）沒有縮放，原本幾乎每次都錯過過境。儀表板在進入可見範圍的那一刻執行
+  `docker kill -s USR1 <root-agent>`，`agent-supervisor` 只重啟容器裡的 spire-agent，讓它立刻同步
+  （未同步時同一次過境再試一次），結果記在事件紀錄。
+- `recover-leader` 仍然可用（`satctl_30` 用 `satctl_30 recover-leader`）：
 
 ```bash
 satctl recover-leader
 ```
 
-依序重啟 root-agent（等它重新認證）→ nestedA-server → smt-manager（從狀態檔載回撤銷樹），
-再把停掉的成員 agent／satnode 重新啟動。root-agent 要能連到 root-server，所以**星地鏈路必須是通的**；
-不通時指令會說明原因並結束，等下次過境再執行即可。撤銷樹、已撤銷的身分都會保留。
+依序：root-agent 容器在運行時只重啟裡面的 spire-agent（`SIGUSR1`），容器不在運行（或舊的部署）才重啟容器，
+等它重新認證 → **只有**留在舊網路空間（或沒在跑）時才重啟
+nestedA-server、smt-manager（從狀態檔載回撤銷樹）→ 把停掉的成員 agent／satnode 重新啟動。root-agent 要能連到
+root-server，所以**星地鏈路必須是通的**；不通時指令會說明原因並結束，等下次過境再執行即可。撤銷樹、已撤銷的身分都會保留。
 
 ---
 
@@ -303,7 +323,7 @@ satctl matrix
 
 | 腳本 | 用途 |
 |---|---|
-| `test-revocation.py` | 完整的端對端撤銷測試（T0–T11），測試中會暫時撤銷再還原 agent2、3、4、6、7，並短暫停止 satnode2。T10、T11 會切斷星地鏈路、讓 root-agent 結束再用 `recover-leader` 恢復。實驗用 30 秒 TTL 下約需 15 分鐘；`test-revocation.py ground` 只跑 T10、T11（約 4 分鐘） |
+| `test-revocation.py` | 完整的端對端撤銷測試（T0–T11），測試中會暫時撤銷再還原 agent2、3、4、6、7，並短暫停止 satnode2。T10、T11 會切斷星地鏈路（root-agent 的 ground_link）、讓 root-agent 的 spire-agent 結束，確認它在同一個容器裡自己恢復後 Leader 不需要 `recover-leader` 就恢復，再確認 `recover-leader` 仍以結束碼 0 完成。實驗用 30 秒 TTL 下約需 15 分鐘；`test-revocation.py ground` 只跑 T10、T11（約 4 分鐘） |
 | `show-mtls.sh` | 舊名稱，直接執行 `satctl matrix` |
 | `revoke.sh` | 舊版的撤銷指令（功能同 `satctl revoke`／`revoke-cert`／`unrevoke`） |
 | `check-smt.sh` | 比對 SPIRE、Leader（即時狀態）、成員三方，詳見下方「check-smt.sh 的比對方式」 |

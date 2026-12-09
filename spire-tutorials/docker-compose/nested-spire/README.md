@@ -162,6 +162,18 @@ Ensure that the current working directory is `.../spire-tutorials/docker-compose
 
 同一台 VM 一次只能跑一套；要同時比較兩個 profile，請用兩台 VM。
 
+**root-agent 的入口程式改成 `agent-supervisor`（2026-12-08）**：網路不變（root-agent 連著
+ground_link 與 space_net，`nestedA-server`、`smt-manager` 仍用 `network_mode: "service:root-agent"`）。
+`sat-revocation/cmd/agent-supervisor` 在 root-agent 容器裡執行 spire-agent：spire-agent 結束時
+30 秒後在同一個容器裡重新啟動；儀表板在每次過境開始時送 `SIGUSR1`（`docker kill -s USR1`），
+只重啟 spire-agent，讓它立刻和 root-server 同步。容器不重啟，另外兩個就不會失去網路。
+**這之前部署的系統要重新部署**才會改用：
+
+```console
+    bash scripts/clean-env.sh
+    bash scripts/set-env.sh x30      # 或 real
+```
+
 Once the script is completed, in another terminal run the following command to review the logs from all the services:
 
 ```console

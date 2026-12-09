@@ -161,6 +161,12 @@ log "profile ${PROFILE_NAME}: server.conf written from the templates, .env recor
 mkdir -p "${PARENT_DIR}"/sharedRootSocket
 
 
+# Static Go binaries mounted into the containers. Built first: root-agent's
+# entrypoint is agent-supervisor (runs spire-agent inside the container).
+SAT_DIR="$(cd "${PARENT_DIR}/../../.." && pwd)/sat-revocation"
+log "Building SMT revocation binaries (${SAT_DIR})"
+( cd "${SAT_DIR}" && CGO_ENABLED=0 go build -o bin/ ./cmd/smt-manager ./cmd/satnode ./cmd/root-ca-keeper ./cmd/agent-supervisor )
+
 # Starts root SPIRE deployment
 log "Generate certificates for the root SPIRE deployment"
 setup "${PARENT_DIR}"/root/server "${PARENT_DIR}"/root/agent
@@ -228,9 +234,7 @@ log "Starting nestedA-agent..."
 bash "${DIR}"/create-workload-registration-entries.sh
 
 # SMT revocation: smt-manager on the Leader, satnode1..7 on the members
-SAT_DIR="$(cd "${PARENT_DIR}/../../.." && pwd)/sat-revocation"
-log "Building SMT revocation binaries (${SAT_DIR})"
-( cd "${SAT_DIR}" && CGO_ENABLED=0 go build -o bin/ ./cmd/smt-manager ./cmd/satnode ./cmd/root-ca-keeper )
+# (binaries built at the start, before root-agent needs agent-supervisor)
 mkdir -p "${PARENT_DIR}"/smt "${PARENT_DIR}"/telemetry "${PARENT_DIR}"/smt-state
 # one status directory per satellite, each mounted only into that satellite
 # (telemetry/agentN -> satnodeN, telemetry/leader -> smt-manager): a member
