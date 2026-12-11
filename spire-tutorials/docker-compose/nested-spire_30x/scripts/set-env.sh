@@ -102,7 +102,7 @@ seconds() {
     esac
 }
 
-PROFILE_VARS="ROOT_CA_TTL ROOT_AGENT_TTL NESTED_CA_TTL INTERMEDIATE_TTL WORKLOAD_SVID_TTL KEEPER_PROTECT TIME_SCALE"
+PROFILE_VARS="ROOT_CA_TTL ROOT_AGENT_TTL NESTED_CA_TTL INTERMEDIATE_TTL WORKLOAD_SVID_TTL NESTED_AGENT_TTL KEEPER_PROTECT TIME_SCALE"
 
 # load the profile: every variable is exported (docker compose and
 # create-workload-registration-entries.sh read them from the environment)
@@ -154,7 +154,7 @@ render() {
     fi
 }
 render "${PARENT_DIR}"/root/server/server.conf.tmpl "${PARENT_DIR}"/root/server/server.conf ROOT_CA_TTL ROOT_AGENT_TTL
-render "${PARENT_DIR}"/nestedA/server/server.conf.tmpl "${PARENT_DIR}"/nestedA/server/server.conf NESTED_CA_TTL
+render "${PARENT_DIR}"/nestedA/server/server.conf.tmpl "${PARENT_DIR}"/nestedA/server/server.conf NESTED_CA_TTL NESTED_AGENT_TTL
 log "profile ${PROFILE_NAME}: server.conf written from the templates, .env recorded"
 
 # create a shared folder for root agent socket to be accessed by nestedA and nestedB servers
@@ -272,5 +272,6 @@ if ! sudo -n /usr/sbin/tc -V >/dev/null 2>&1; then
 fi
 
 log "${green}deployed profile ${PROFILE_NAME}: root CA ${ROOT_CA_TTL}, root-agent ${ROOT_AGENT_TTL}," \
-    "intermediate CA ${NESTED_CA_TTL} (${INTERMEDIATE_TTL}s), workload SVID ${WORKLOAD_SVID_TTL}s," \
+    "intermediate CA ${NESTED_CA_TTL} (${INTERMEDIATE_TTL}s), member Agent-SVID ${NESTED_AGENT_TTL}," \
+    "workload SVID ${WORKLOAD_SVID_TTL}s," \
     "root-ca-keeper -protect ${KEEPER_PROTECT}, time scale x${TIME_SCALE}${norm}"

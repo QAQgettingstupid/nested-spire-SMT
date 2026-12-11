@@ -108,7 +108,8 @@ box-shadow:0 8px 28px rgba(0,0,0,.35)}
 <div id="globe"></div>
 <div class="ov tl card">
   <h1>LEO Nested SPIRE 星地模擬・SMT 撤銷樹</h1>
-  <div id="pass">計算過境時間中……</div>
+  <!-- 過境狀態那一行（星地斷線中／下次過境…）不顯示；元素保留給 updatePass() 寫入 -->
+  <div id="pass" style="display:none">計算過境時間中……</div>
   <div id="linkline" style="font-size:13px;margin-top:2px">星地鏈路（實際網路）：—</div>
   <div id="modeline"></div>
   <div class="hint">點衛星：查看憑證、執行撤銷（點 leader 衛星可看撤銷樹）・雙擊衛星：放大跟隨，再雙擊或按 Esc 回到原視角</div>
@@ -119,7 +120,8 @@ box-shadow:0 8px 28px rgba(0,0,0,.35)}
     <label title="照福衛八號的過境時間，用 tc netem 控制星地封包遺失（不拔網路）"><input type="checkbox" id="autolink" checked>自動照過境切換</label>
     <button id="authbtn">服務身分驗證</button>
   </div>
-  <div class="card row"><span class="muted" id="updated">載入中……</span>
+  <!-- 「最後更新 hh:mm:ss」不顯示；元素保留給 render() 寫入 -->
+  <div class="card row"><span class="muted" id="updated" style="display:none">載入中……</span>
     <button id="evbtn" class="evbtn">事件紀錄<span id="evbadge" class="badge"></span></button></div>
 </div>
 <div class="ov tc" id="banner"></div>
@@ -179,7 +181,7 @@ const STATUS = {
   unregistered: ['SPIRE 已簽發・未進入撤銷樹', 'p-warn', ''],
   pending: ['等待登記', 'p-warn', ''],
   revoked_cert: ['憑證已撤銷（身分仍有效）', 'p-bad', ''],
-  revoked_id: ['身分已撤銷', 'p-bad', ''],
+  revoked_id: ['身分已移除', 'p-bad', ''],
   banned: ['衛星已封鎖', 'p-bad', ''],
   offline: ['容器離線', 'p-off', '']
 };
@@ -230,7 +232,7 @@ function trustState(n) {
   if (!n) return {key: 'none', label: '沒有資料', cls: 'p-off'};
   const w = n.workloads[0] || {};
   if (n.banned) return {key: 'bad', label: '已封鎖（整顆衛星）', cls: 'p-bad'};
-  if (w.identity_revoked) return {key: 'bad', label: '已撤銷（身分）', cls: 'p-bad'};
+  if (w.identity_revoked) return {key: 'bad', label: '身分已移除', cls: 'p-bad'};
   if (w.tree === 'revoked') return {key: 'bad', label: renewText(w.renew), cls: 'p-bad', renew: w.renew};
   return {key: 'ok', label: '有效', cls: 'p-ok'};
 }
@@ -353,6 +355,29 @@ function syncClock(force) {
   } else if (Date.now() - lastSync >= 60000) lastSync = Date.now();
 }
 
+// 星地虛線要不要畫：進入可見範圍時立刻畫（網路還沒接通時先紅、接通後變綠）；
+// 離開時對稱處理：leader 外框還是綠色（linkState() === 'up'）就繼續畫綠色，外框變灰（虛線變紅）後再保留 GS_LINK_TAIL_MS 才消失。
+// 只有畫面時間就是現在時才等後端；預覽（拖動時間軸、改倍速）時只看軌道。
+const GS_LINK_TAIL_MS = 3000;
+let gsLinkShown = false, gsLinkTail = 0;
+function gsLinkVisible(t) {
+  let on = false;
+  if (S && satrec) {
+    if (visibleAt(simDate(t))) {
+      on = true; gsLinkTail = 0;
+    } else if (isLive() && gsLinkShown) {        // 剛離開範圍，畫面上還有虛線
+      if (linkState() === 'up') {
+        on = true; gsLinkTail = 0;               // 外框還是綠色：虛線維持綠色
+      } else {
+        if (!gsLinkTail) gsLinkTail = Date.now() + GS_LINK_TAIL_MS;
+        on = Date.now() < gsLinkTail;            // 已切斷：紅色停留一下再消失
+      }
+    }
+  }
+  gsLinkShown = on;
+  return on;
+}
+
 function buildScene() {
   const gsPos = Cesium.Cartesian3.fromDegrees(GS.lon, GS.lat, 0);
   const ER = 6371, H = 560;
@@ -401,16 +426,14 @@ function buildScene() {
     id: 'gs-link',
     polyline: {
       width: 2.5,
-      show: new Cesium.CallbackProperty(t => !!S && satrec && visibleAt(simDate(t)), false),
+      show: new Cesium.CallbackProperty(t => gsLinkVisible(t), false),
       positions: new Cesium.CallbackProperty(t => {
         const p = cart(simDate(t), 0);
         return p ? [gsPos, p] : [];
       }, false),
       material: new Cesium.PolylineDashMaterialProperty({
-        // 紅＝網路真的不通（手動切斷、遺失 100%、root-server 被拔離）；綠＝畫面時間就是現在，網路連通；藍＝預覽中的預測連線
-        color: new Cesium.CallbackProperty(() => cc(
-          S && (S.ground_link_up === 'detached' || (S.ground_link_up === 'cut' && isLive())) ? '#e24b4a'
-            : isLive() ? '#5dcaa5' : '#85b7eb'), false),
+        // 和 leader 衛星的外框一致（headConnStyle）：外框綠（星地連通）→ 虛線綠；外框灰（其他狀態）→ 虛線紅
+        color: new Cesium.CallbackProperty(() => cc(linkState() === 'up' ? '#5dcaa5' : '#e24b4a'), false),
         dashLength: 14
       })
     }
@@ -567,9 +590,9 @@ function workloadsHtml(n) {
     const prefix = trust.key === 'ok' ? '憑證到期還有 ' : '';
     const busy = !!n.busy;
     const btns = [];
-    if (w.identity_revoked) btns.push(`<button class="safe" ${busy ? 'disabled' : ''} onclick="act('unrevoke','${esc(n.service)}')">解除撤銷</button>`);
+    if (w.identity_revoked) btns.push(`<button class="safe" ${busy ? 'disabled' : ''} onclick="act('unrevoke','${esc(n.service)}')">重新註冊身分</button>`);
     else if (!n.banned) {
-      btns.push(`<button ${busy ? 'disabled' : ''} onclick="act('revoke','${esc(n.service)}')">撤銷身分</button>`);
+      btns.push(`<button ${busy ? 'disabled' : ''} onclick="act('revoke','${esc(n.service)}')">移除身分</button>`);
       if (w.tree === 'live') btns.push(`<button ${busy ? 'disabled' : ''} onclick="act('revoke-cert','${esc(n.service)}')">撤銷此憑證</button>`);
     }
     return `<div class="wl ${revoked ? 'rev' : ''}">
@@ -583,11 +606,11 @@ function workloadsHtml(n) {
       </div>
       <div class="kv">
         <span>序號</span><span class="mono">${short(w.serial, 16)}</span>
-        <span>撤銷樹</span><span>${treePill(w.tree, w.why)}${w.why ? ' <span class="muted">' + esc(w.why) + '</span>' : ''}</span>
+        <span>撤銷樹</span><span>${treePill(w.tree, w.why)}${w.why && !w.why.startsWith('identity') ? ' <span class="muted">' + esc(w.why) + '</span>' : ''}</span>
         <span>root 版本</span><span>#${esc(w.root_seq ?? '-')}（撤銷門檻 #${esc(w.floor ?? '-')}）${S.tree && w.root_seq != null && w.root_seq < S.tree.seq ? ' <span class="pill p-warn">落後</span>' : ''}</span>
         <span>自己的 PoI</span><span>${poiHtml(w)}</span>
       </div>
-      ${w.note ? `<div class="meta">${esc(w.note)}</div>` : ''}
+      ${w.note && !w.note.startsWith('own certificate') ? `<div class="meta">${esc(w.note)}</div>` : ''}
       <div class="btns">${btns.join('')}</div>
     </div>`;
   }).join('');
@@ -599,7 +622,7 @@ function agentSvidHtml(n) {
     <div class="path">${esc(a.spiffe_id || '-')}</div>
     <div class="kv">
       <span>序號</span><span class="mono">${short(a.serial, 16)}</span>
-      <span>撤銷樹</span><span>${treePill(a.tree, a.why)}${a.why ? ' <span class="muted">' + esc(a.why) + '</span>' : ''}</span>
+      <span>撤銷樹</span><span>${treePill(a.tree, a.why)}${a.why && !a.why.startsWith('identity') ? ' <span class="muted">' + esc(a.why) + '</span>' : ''}</span>
     </div></div>`;
 }
 // 部署版本（.env 的 PROFILE、TIME_SCALE、commit）：放在 leader 衛星側邊面板的一行文字
@@ -617,7 +640,7 @@ function headPanel() {
     const sat = m ? m[1] : (S.nodes || []).find(n => n.agent_id === id)?.service;
     const isAgent = !m;
     return `<div class="rv row" style="justify-content:space-between"><span>${esc(sat ? satName(sat) : id)}${isAgent ? ' 的 agent（衛星已封鎖）' : ' workload 身分'}</span>
-      ${sat ? `<button class="safe" onclick="act('${isAgent ? 'unban' : 'unrevoke'}','${esc(sat)}')">${isAgent ? '解除封鎖' : '解除撤銷'}</button>` : ''}</div>`;
+      ${sat ? `<button class="safe" onclick="act('${isAgent ? 'unban' : 'unrevoke'}','${esc(sat)}')">${isAgent ? '解除封鎖' : '重新註冊身分'}</button>` : ''}</div>`;
   }).join('') || '<div class="empty">沒有</div>';
   const revLeaves = (t.revoked_leaves || []).slice(0, 12).map(l =>
     `<div class="rv"><b>${esc(satText(l.who))}</b> <span class="mono">${short(l.serial)}</span><div class="muted">${esc(l.why)}</div></div>`).join('')
@@ -636,7 +659,7 @@ function headPanel() {
         <span>epoch</span><span class="mono">${esc(t.epoch || '-')}</span>
         <span>狀態存檔</span><span>${t.state_error ? '<span class="bad-t">失敗：' + esc(t.state_error) + '</span>' : t.state_file ? '已存檔' : '<span class="bad-t">只在記憶體</span>'}</span>
       </div></div>
-    <div class="wl"><div class="muted" style="font-size:12px">撤銷中的身分</div>${revIds}</div>
+    <div class="wl"><div class="muted" style="font-size:12px">已移除的身分</div>${revIds}</div>
     <div class="wl"><div class="muted" style="font-size:12px">已撤銷、尚未過期的憑證（${(t.revoked_leaves || []).length}）</div>${revLeaves}</div>
     <div class="wl"><div class="muted" style="font-size:12px">SPIRE 同步（nestedA-server）</div>
       <div class="kv">
@@ -739,9 +762,9 @@ function toast(msg) {
 }
 // 撤銷操作：全部由後端交給 Leader 上的撤銷程式（smt-manager 管理介面）執行
 const ACT_CONFIRM = {
-  'revoke': s => `確定要撤銷此身分？\n\n・leader衛星不再為此身份簽發新憑證\n・之後可以按「解除撤銷」恢復`,
+  'revoke': s => `確定要移除此身分？\n\n・leader衛星不再為此身份簽發新憑證\n・之後可以按「重新註冊身分」恢復`,
   'revoke-cert': s => `確定撤銷這張憑證？\n\n・憑證將從撤銷樹中移除`,
-  'unrevoke': s => `解除 ${s} 的身分撤銷？\n\nSPIRE 會重建註冊項目，幾秒內換發新憑證並重新進入撤銷樹。`,
+  'unrevoke': s => `重新註冊 ${s} 的身分？\n\nSPIRE 會重建註冊項目，幾秒內換發新憑證並重新進入撤銷樹。`,
   'ban': s => `確定要封鎖衛星 ${s}？\n\n・它的 Agent-SVID 和 workload 憑證都會從撤銷樹撤銷\n・SPIRE 同時封鎖這個 agent，agent 程序會停止`,
   'unban': s => `解除 ${s} 的封鎖？\n\n會在 SPIRE 解除封鎖並重新啟動這顆衛星的容器（約 10–20 秒），重新認證後恢復。`
 };
@@ -818,6 +841,8 @@ function renderLink() {
   const btn = document.getElementById('linkbtn');
   btn.textContent = linkNeedsRestore() ? '恢復星地鏈路' : '切斷星地鏈路';
   btn.disabled = up == null;
+  // 手動切斷只在 1 倍速（real）頁面提供；其他倍速只在需要「恢復」時（之前切斷過、舊狀態）才出現
+  btn.style.display = scale === 1 || linkNeedsRestore() ? '' : 'none';
   const cb = document.getElementById('autolink');
   if (!autoBusy && ls.mode) cb.checked = on;
 }

@@ -145,6 +145,7 @@ Ensure that the current working directory is `.../spire-tutorials/docker-compose
 | `NESTED_CA_TTL` | nestedA 要求的中介 CA 效期（nestedA `ca_ttl`） | `48h` | `96m` |
 | `INTERMEDIATE_TTL` | 中介 CA 實際效期（秒，downstream entry 的 `-x509SVIDTTL`） | `172800` | `5760` |
 | `WORKLOAD_SVID_TTL` | 成員 Workload SVID 效期（秒） | `900` | `30` |
+| `NESTED_AGENT_TTL` | 成員 agent 的 Agent-SVID 效期（nestedA-server `agent_ttl`；報告沒有規定，以 SPIRE 預設 1 小時為設計值） | `1h` | `2m` |
 | `KEEPER_PROTECT` | root-ca-keeper 的 `-protect`（等於 `ROOT_AGENT_TTL`） | `48h` | `96m` |
 | `TIME_SCALE` | 時間倍速（儀表板預設倍速、實驗腳本） | `1` | `30` |
 

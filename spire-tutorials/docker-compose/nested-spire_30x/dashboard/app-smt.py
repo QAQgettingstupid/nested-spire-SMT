@@ -40,7 +40,7 @@ LEO Nested SPIRE 星地模擬介面：SMT 撤銷樹版
   （舊的部署）時不觸發。
 
 畫面上的操作全部交給撤銷程式執行：
-  撤銷身分／撤銷此憑證／解除撤銷／封鎖衛星／解除封鎖
+  移除身分／撤銷此憑證／重新註冊身分／封鎖衛星／解除封鎖
     -> smt-manager admin（只存在 Leader 容器內的管理介面，和 satctl 相同）
   身分驗證（mTLS + PoI）
     -> satnode -role check（讓衛星立刻用自己的憑證、PoI 連同伴一次）
@@ -1441,9 +1441,9 @@ def make_events(tree, live, revoked, revoked_ids, unreg, agents, agent_names, st
         event(f"撤銷樹：{who(l['spiffe_id'], agent_names)} 的憑證 {s[:8]}.. 已撤銷（{l.get('revoked_why') or '已撤銷'}）",
               "error")
     for i in sorted(cur["ids"] - PREV["ids"]):
-        event(f"Leader 撤銷身分：{who(i, agent_names)}", "error")
+        event(f"Leader 移除身分：{who(i, agent_names)}", "error")
     for i in sorted(PREV["ids"] - cur["ids"]):
-        event(f"Leader 解除身分撤銷：{who(i, agent_names)}")
+        event(f"Leader 重新註冊身分：{who(i, agent_names)}")
     new_live = cur["live"] - PREV["live"]
     for s in sorted(new_live):
         event(f"撤銷樹：{who(live[s]['spiffe_id'], agent_names)} 登記新憑證 {s[:8]}..（第 #{tree['seq']} 版附近）")
@@ -1543,8 +1543,8 @@ def act_unrevoke(sat):
     rc, _, msg = admin("unrevoke", "-spiffe-id", wid(sat))
     if rc != 0:
         return False, msg
-    event(f"操作：解除 {sat} 的身分撤銷（SPIRE 重建註冊項目，幾秒內換發新憑證）")
-    return True, f"已解除 {sat} 的身分撤銷"
+    event(f"操作：重新註冊 {sat} 的身分（SPIRE 重建註冊項目，幾秒內換發新憑證）")
+    return True, f"已重新註冊 {sat} 的身分"
 
 
 def act_ban(sat):
@@ -1705,6 +1705,10 @@ class Handler(BaseHTTPRequestHandler):
             # root-server 不在 ground_link 上（舊狀態）時，恢復會把它接回去：唯一的 docker network 操作，只接不拔
             up = bool(data.get("up"))
             msgs = []
+            # 手動切斷只在 1 倍速（real）部署提供（頁面也只在 1 倍速顯示按鈕）；恢復不限，
+            # 讓之前切斷的鏈路一定接得回來
+            if not up and sim_clock()[0] != 1:
+                return self._json(200, {"ok": False, "message": "手動切斷星地鏈路只在 1 倍速（real）部署提供"})
             if up and root_server_attached() is False:
                 ok, msg = reconnect_root_server()
                 if not ok:

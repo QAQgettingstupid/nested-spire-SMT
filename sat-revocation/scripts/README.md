@@ -44,6 +44,7 @@ bash ~/spire/sat-revocation/scripts/install-satctl.sh
 | `NESTED_CA_TTL` | nestedA 要求的中介 CA 效期 | `48h` | `96m` |
 | `INTERMEDIATE_TTL` | 中介 CA 實際效期（秒） | `172800` | `5760` |
 | `WORKLOAD_SVID_TTL` | 成員 Workload SVID 效期（秒） | `900` | `30` |
+| `NESTED_AGENT_TTL` | 成員 agent 的 Agent-SVID 效期（nestedA-server `agent_ttl`；報告沒有規定，以 SPIRE 預設 1 小時為設計值） | `1h` | `2m` |
 | `KEEPER_PROTECT` | root-ca-keeper 的 `-protect` | `48h` | `96m` |
 | `TIME_SCALE` | 時間倍速 | `1` | `30` |
 
@@ -269,6 +270,7 @@ smt-manager，撤銷、互驗照常。不過 spire-agent 沒在跑時，nestedA-
   | Leader 衛星：中介 CA（nestedA-server） | 48 小時 | 96 分鐘 | `INTERMEDIATE_TTL`、`NESTED_CA_TTL` |
   | Leader 衛星：root-agent 的 Agent-SVID | 48 小時 | 96 分鐘 | `ROOT_AGENT_TTL` |
   | 成員衛星：Workload SVID | 15 分鐘 | 30 秒 | `WORKLOAD_SVID_TTL` |
+  | 成員衛星：agent 的 Agent-SVID | 1 小時（報告沒有規定，用 SPIRE 預設值） | 2 分鐘 | `NESTED_AGENT_TTL` |
 
 - 輪換：中介 CA 與 root-agent 的憑證在效期過半（剩 48 分鐘，設計值每 24 小時）時向地面換發；
   根 CA 由 SPIRE 在過半時準備下一張。

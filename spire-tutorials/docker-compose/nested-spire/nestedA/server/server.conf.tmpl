@@ -19,6 +19,10 @@ server {
 	# set-env.sh); set-env.sh checks both are equal. SPIRE requests the next
 	# one from the root at half its lifetime (design: every 24 h).
 	ca_ttl = "${NESTED_CA_TTL}"
+	# Agent-SVID of the member satellites' agents (nestedA-agent1..7),
+	# NESTED_AGENT_TTL: real 1 h (SPIRE default taken as the design value),
+	# x30 2 min. Renewed by each agent at half its lifetime over the ISL.
+	agent_ttl = "${NESTED_AGENT_TTL}"
 }
 
 plugins {
